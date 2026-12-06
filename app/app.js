@@ -1,0 +1,2139 @@
+/* DriveOS — driving school management app (Supabase + vanilla JS). One codebase, one Supabase project per school. */
+(() => {
+const CFG = window.APP_CONFIG;
+const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey);
+const TZ = CFG.timezone;
+const $app = document.getElementById('app');
+const S = { profile: null, staff: [], staffMap: {}, settings: {}, locations: [], vehicles: [], myStudents: [], curStudent: null, counts: {} };
+// School branding comes from the settings table, so the same code runs any school.
+const SN = () => S.settings.school_name || 'Driving School';
+const SP = () => S.settings.school_phone || '';
+const tel = (p) => String(p || '').replace(/[^\d+]/g, '');
+const slug = (x) => String(x || 'school').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const stripPrefix = (n) => { const px = S.settings.staff_prefix; return px ? String(n || '').replace(new RegExp('^' + String(px).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+'), '') : String(n || ''); };
+async function loadBrand() {
+  if (S.brandLoaded) return; S.brandLoaded = true;
+  try { const { data } = await sb.rpc('public_brand'); if (data) Object.assign(S.settings, data); } catch (e) {}
+  document.title = SN();
+}
+
+/* ---------------- utils ---------------- */
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ROLE_LABEL = { developer:'Developer', admin:'Admin', instructor:'Teacher', student:'Student', parent:'Parent' };
+const isMgr = () => ['developer','admin'].includes(S.profile?.role);   // Admin (owner + office)
+const isAdmin = () => ['developer','admin'].includes(S.profile?.role);
+const isStaff = () => ['developer','admin','instructor'].includes(S.profile?.role);
+const isInstr = () => S.profile?.role === 'instructor';
+const canRequest = () => ((S.rel||{})[S.curStudent?.id] || S.profile?.role) === 'student';
+const initials = (n) => (n||'?').split(/\s+/).map(x=>x[0]).slice(0,2).join('').toUpperCase();
+const sname = (s) => s ? `${s.first_name} ${s.last_name}` : '—';
+const staffName = (id) => S.staffMap[id]?.full_name || '—';
+const fmtD = (d) => d ? new Date((d.length===10? d+'T12:00:00' : d)).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:TZ}) : '—';
+const fmtDs = (d) => d ? new Date((d.length===10? d+'T12:00:00' : d)).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',timeZone:TZ}) : '—';
+const fmtT = (d) => d ? new Date(d).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',timeZone:TZ}) : '';
+const fmtTime = (t) => { if(!t) return ''; const [h,m]=t.split(':').map(Number); const ap=h>=12?'PM':'AM'; return `${((h+11)%12)+1}:${String(m).padStart(2,'0')} ${ap}`; };
+const fmtDT = (d) => d ? `${fmtDs(d)} · ${fmtT(d)}` : '—';
+const hrs = (min) => { min = Math.round(min||0); const h = Math.floor(min/60), m = min%60; return m ? `${h}h ${m}m` : `${h}h`; };
+const money = (n) => '$' + Number(n||0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const localDate = (d=new Date()) => new Intl.DateTimeFormat('en-CA',{timeZone:TZ,year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+const toISO = (date, time) => new Date(`${date}T${time.length===5? time+':00' : time}`).toISOString();
+const addDays = (dateStr, n) => { const d = new Date(dateStr+'T12:00:00'); d.setDate(d.getDate()+n); return d.toISOString().slice(0,10); };
+const daysUntil = (dateStr) => Math.round((new Date(dateStr+'T12:00:00') - new Date(localDate()+'T12:00:00'))/86400000);
+const mondayOf = (dateStr) => { const d = new Date(dateStr+'T12:00:00'); const wd = (d.getDay()+6)%7; d.setDate(d.getDate()-wd); return d.toISOString().slice(0,10); };
+const durMin = (a,b) => (new Date(b)-new Date(a))/60000;
+const sessMin = (s) => { const [ah,am]=s.start_time.split(':').map(Number), [bh,bm]=s.end_time.split(':').map(Number); return (bh*60+bm)-(ah*60+am); };
+const pct = (v, of) => Math.max(0, Math.min(100, Math.round((v||0)/of*100)));
+const bar = (v, of) => `<div class="bar ${v>=of?'done':''}"><i style="width:${pct(v,of)}%"></i></div>`;
+function toast(msg, bad){ const t=document.createElement('div'); t.className='toast'+(bad?' bad':''); t.textContent=msg; document.getElementById('toast-root').appendChild(t); setTimeout(()=>t.remove(), bad?6000:2600); }
+const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
+const friendly = (e) => String(e?.message||e).replace(/^.*?ERROR:\s*/,'').replace(/^(FORFEIT_DUE|RETENTION|LOCKED):\s*/,'');
+
+const ICON = {
+  card:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
+  archive:'<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>',
+  lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M9 13h6M9 17h4"/>',
+  camera:'<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
+  home:'<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  cal:'<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/>',
+  inbox:'<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  book:'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V21h16"/>',
+  users:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  chat:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  car:'<path d="M5 17h14M5 17a2 2 0 1 1-4 0v-5l2-6h18l2 6v5a2 2 0 1 1-4 0"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>',
+  badge:'<circle cx="12" cy="8" r="6"/><path d="M15.5 13.5L17 22l-5-3-5 3 1.5-8.5"/>',
+  dollar:'<path d="M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  pen:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>', search:'<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  more:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  out:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>', x:'<path d="M18 6L6 18M6 6l12 12"/>',
+  send:'<path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/>', card:'<rect x="1" y="4" width="22" height="16" rx="2"/><path d="M1 10h22"/>',
+  left:'<path d="M15 18l-6-6 6-6"/>', right:'<path d="M9 18l6-6-6-6"/>'
+};
+const ic = (n) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[n]||''}</svg>`;
+
+/* ---------------- modal ---------------- */
+function modal({ title, body, submit='Save', wide=false, onSubmit, onOpen, danger }) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = `<div class="ov"><form class="modal ${wide?'wide':''}" novalidate>
+    <div class="mh"><h3>${esc(title)}</h3><span class="sp"></span><button type="button" class="btn g sm" data-x>${ic('x')}</button></div>
+    <div class="mb">${body}<div class="err" data-err></div></div>
+    ${onSubmit ? `<div class="mf"><button type="button" class="btn" data-x>Cancel</button><button class="btn ${danger?'d':'p'}" type="submit">${esc(submit)}</button></div>` : ''}
+  </form></div>`;
+  const form = root.querySelector('form'); const close = () => root.innerHTML = '';
+  root.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+  root.querySelector('.ov').addEventListener('mousedown', e => { if (e.target.classList.contains('ov')) close(); });
+  form.onsubmit = async (e) => {
+    e.preventDefault(); const btn = form.querySelector('[type=submit]'); btn.disabled = true; form.querySelector('[data-err]').textContent = '';
+    try { const fd = Object.fromEntries(new FormData(form)); form.querySelectorAll('input[type=checkbox]').forEach(c => { if (c.name) fd[c.name] = c.checked; });
+      const r = await onSubmit(fd, form); if (r !== false) close(); }
+    catch (err) { form.querySelector('[data-err]').textContent = friendly(err); }
+    finally { btn.disabled = false; }
+  };
+  onOpen && onOpen(form, close);
+  return { form, close };
+}
+const inp = (name, label, val='', type='text', extra='') => `<label class="f"><span>${label}</span><input class="i" name="${name}" type="${type}" value="${esc(val)}" ${extra}></label>`;
+const sel = (name, label, opts, val='', extra='') => `<label class="f"><span>${label}</span><select class="i" name="${name}" ${extra}>${opts.map(o => { const [v,t] = Array.isArray(o)?o:[o,o]; return `<option value="${esc(v)}" ${String(v)===String(val??'')?'selected':''}>${esc(t)}</option>`; }).join('')}</select></label>`;
+const txt = (name, label, val='', extra='') => `<label class="f"><span>${label}</span><textarea class="i" name="${name}" ${extra}>${esc(val)}</textarea></label>`;
+const chk = (name, label, on) => `<label class="chk"><input type="checkbox" name="${name}" ${on?'checked':''}> ${label}</label>`;
+
+// Square: the server works out what's owed, adds the card fee and returns a secure Square checkout page.
+async function squareCheckout(body) {
+  const { data: { session } } = await sb.auth.getSession();
+  const r = await fetch(`${CFG.supabaseUrl}/functions/v1/square-checkout`, { method:'POST',
+    headers: { 'Content-Type':'application/json', apikey: CFG.supabaseKey, Authorization: 'Bearer ' + (session?.access_token || CFG.supabaseKey) },
+    body: JSON.stringify({ ...body, return_url: location.origin + location.pathname.replace(/[^/]*$/, '') + 'app.html#/paid' }) });
+  const j = await r.json().catch(() => ({ error:'Checkout is unavailable right now.' })); if (!r.ok || j.error) throw new Error(j.error || 'Checkout is unavailable right now.'); return j;
+}
+async function callFn(body) {
+  const { data: { session } } = await sb.auth.getSession();
+  const r = await fetch(`${CFG.supabaseUrl}/functions/v1/manage-users`, { method:'POST',
+    headers: { 'Content-Type':'application/json', apikey: CFG.supabaseKey, Authorization: 'Bearer ' + (session?.access_token || CFG.supabaseKey) },
+    body: JSON.stringify(body) });
+  const j = await r.json().catch(()=>({error:'Request failed'})); if (!r.ok || j.error) throw new Error(j.error || 'Request failed'); return j;
+}
+
+/* ---------------- log in as (master key) ---------------- */
+const IMP = () => { try { return JSON.parse(sessionStorage.getItem('dos_return') || 'null'); } catch (e) { return null; } };
+async function loginAs(pid, name) {
+  if (!confirm(`Log in as ${name}? You'll see the app exactly as they do. This is recorded.`)) return;
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    const r = await callFn({ action:'impersonate', profile_id: pid });
+    const prev = IMP();
+    sessionStorage.setItem('dos_return', JSON.stringify(prev || { access_token: session.access_token, refresh_token: session.refresh_token, name: S.profile.full_name }));
+    const { error } = await sb.auth.verifyOtp({ token_hash: r.token_hash, type: 'magiclink' });
+    if (error) { if (!prev) sessionStorage.removeItem('dos_return'); throw error; }
+    location.hash = ''; S.counts = {}; await start(); toast(`Now viewing as ${r.name}`);
+  } catch (e) { toast(friendly(e), true); }
+}
+async function returnToMe() {
+  const r = IMP(); if (!r) return;
+  const { error } = await sb.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
+  sessionStorage.removeItem('dos_return');
+  if (error) { toast('Please sign in again.', true); await sb.auth.signOut({ scope:'local' }); return; }
+  location.hash = '#/users'; S.counts = {}; await start(); toast('Back to your account');
+}
+function changePassword() {
+  modal({ title:'Change your password', submit:'Save new password', body:`<p class="small">Signed in as <b id="cpe"></b>. Use at least 8 characters.</p>
+    ${inp('p1','New password','', 'password','required autocomplete="new-password" minlength="8"')}${inp('p2','Type it again','', 'password','required autocomplete="new-password"')}`,
+    onOpen: async (f) => { try { const { data } = await sb.auth.getUser(); f.querySelector('#cpe').textContent = data?.user?.email || ''; } catch (e) {} },
+    onSubmit: async (d) => { if ((d.p1||'').length < 8) throw new Error('Use at least 8 characters.'); if (d.p1 !== d.p2) throw new Error('The two passwords don\'t match.');
+      const { error } = await sb.auth.updateUser({ password: d.p1 }); if (error) throw error; toast('Password changed'); } });
+}
+function signOutOrReturn() { if (IMP()) return returnToMe(); sb.auth.signOut({ scope:'local' }); }
+
+/* ---------------- auth ---------------- */
+async function renderLogin() {
+  let boot = false; try { boot = must(await sb.rpc('needs_bootstrap')); } catch(e) {}
+  $app.innerHTML = `<div class="login"><div class="box"><img src="logo.png" alt="${esc(SN())}">
+    <div class="card"><form id="lf">
+      <h2>${boot ? 'Set up the first account' : 'Sign in'}</h2>
+      <p>${boot ? 'This creates the Developer account. It only appears once.' : 'Teachers, office staff, students and parents all use the same sign-in.'}</p>
+      ${boot ? inp('full_name','Your name','', 'text','required') : ''}
+      ${inp('email','Email','', 'email','required autocomplete="username"')}
+      ${inp('password','Password','', 'password','required autocomplete="'+(boot?'new-password':'current-password')+'"')}
+      <button class="btn p" style="width:100%;justify-content:center;padding:10px" type="submit">${boot?'Create Developer account':'Sign in'}</button>
+      <div class="err" id="lerr"></div>
+    </form></div>
+    
+    <div class="foot">Forgot your password? Contact the ${esc(SN())} office${SP() ? ` at <a href="tel:${tel(SP())}">${esc(SP())}</a>` : ""}.</div></div></div>`;
+  document.getElementById('lf').onsubmit = async (e) => {
+    e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); const err = document.getElementById('lerr'); err.textContent='';
+    try {
+      if (boot) await callFn({ action:'bootstrap', ...fd });
+      const { error } = await sb.auth.signInWithPassword({ email: fd.email, password: fd.password });
+      if (error) throw error; start();
+    } catch (x) { err.textContent = friendly(x); }
+  };
+}
+
+async function renderJoin(token) {
+  $app.innerHTML = `<div class="login"><div class="box"><img src="logo.png" alt="${esc(SN())}"><div class="card" id="jc"><div class="empty">Checking your link…</div></div>
+    <div class="foot">Already have a login? <a href="app.html">Sign in</a></div></div></div>`;
+  const jc = document.getElementById('jc');
+  let info; try { info = await callFn({ action:'invite_info', token }); } catch (e) { jc.innerHTML = `<h2>Link not available</h2><p>${esc(friendly(e))}</p><a class="btn p" href="app.html">Go to sign in</a>`; return; }
+  const what = { parent:`Parent / guardian login for <b>${esc(info.student_name)}</b> (payments)`, student:'Your student login' }[info.relation];
+  jc.innerHTML = `<form id="jf"><h2>Create your ${esc(SN())} login</h2><p>${what}. You'll use it to follow hours, see drive times and message your instructor.</p>
+    ${inp('full_name','Your name', info.full_name||'', 'text','required')}${inp('email','Email (this is your username)', info.email||'', 'email','required autocomplete="username"')}
+    ${inp('password','Choose a password (8+ characters)','', 'password','required minlength="8" autocomplete="new-password"')}${inp('password2','Confirm password','', 'password','required autocomplete="new-password"')}
+    <button class="btn p" style="width:100%;justify-content:center;padding:10px" type="submit">Create my login</button><div class="err" id="jerr"></div></form>`;
+  document.getElementById('jf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); const err = document.getElementById('jerr'); err.textContent = '';
+    if (d.password !== d.password2) { err.textContent = 'Passwords don\'t match.'; return; }
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    try { const r = await callFn({ action:'claim_invite', token, full_name:d.full_name, email:d.email, password:d.password });
+      const { error } = await sb.auth.signInWithPassword({ email: r.email, password: d.password }); if (error) throw error;
+      history.replaceState(null, '', 'app.html'); await start(); toast(r.linked ? `Welcome to ${SN()}! Your login is ready.` : 'Your login is ready — the office will connect it to your class shortly.');
+    } catch (x) { err.textContent = friendly(x); btn.disabled = false; } };
+}
+
+
+/* ---------- one-tap links from texts (no login) ---------- */
+async function renderLink(kind, token) {
+  $app.innerHTML = `<div class="login"><div class="box"><img src="logo.png" alt="${esc(SN())}"><div class="card" id="lc"><div class="empty">Loading…</div></div>
+    <div class="foot">${SP() ? `Questions? Call <a href="tel:${tel(SP())}">${esc(SP())}</a>` : ""}</div></div></div>`;
+  const lc = document.getElementById('lc');
+  let i; try { const r = await sb.rpc('link_info', { p_token: token }); if (r.error) throw r.error; i = (r.data || [])[0]; } catch (e) { i = null; }
+  if (!i || !i.kind) { lc.innerHTML = `<h2>Link not available</h2><p>This link isn't valid. Please open the app or call the office.</p><a class="btn p" href="app.html">Open the app</a>`; return; }
+  const when = i.starts_at ? `${fmtDT(i.starts_at)}` : '';
+  const phone = i.school_phone || SP();
+  if (i.kind === 'forfeit') {
+    if (!i.valid) { lc.innerHTML = `<h2>${esc(i.reason || 'This link is no longer active.')}</h2><p class="muted">${esc(when)}</p><a class="btn p" href="app.html">Open the app</a>`; return; }
+    const within = (new Date(i.starts_at) - Date.now()) <= 24 * 3600 * 1000;
+    if (!within) { lc.innerHTML = `<h2>Your drive is more than 24 hours away</h2><p>You can still request a change or cancel <b>for free</b> in the app.</p><a class="btn p" href="app.html#/drives">Open my drives</a>`; return; }
+    lc.innerHTML = `<h2>Can't make your drive?</h2>
+      <div class="lk-drive"><b>${esc(when)}</b><span>with ${esc(i.instructor || '')}${i.pickup ? ` · Pickup: ${esc(i.pickup)}` : ''}</span></div>
+      <div class="note warn"><div><b>This drive is less than 24 hours away.</b><div class="small">If you forfeit:</div>
+        <ul class="lk-list"><li>The drive is cancelled.</li><li>A <b>${money(i.fee)} forfeit fee</b> is added to your account.</li><li><b>No future drives can be scheduled until the fee is paid.</b></li>
+        ${i.payer === 'student' ? '<li>You\'ll get a text with a link to pay.</li>' : '<li><b>Your parent/guardian will be notified by text</b> to pay the fee.</li>'}</ul></div></div>
+      <label class="chk mb"><input type="checkbox" id="agree"> I've read this and understand the forfeit policy.</label>
+      <div class="lk-btns"><button class="btn d big" id="ff" disabled>Forfeit drive — ${money(i.fee)}</button><a class="btn big" href="app.html">Keep my drive</a></div><div class="err" id="lerr"></div>`;
+    const ag = lc.querySelector('#agree'), ff = lc.querySelector('#ff'); ag.onchange = () => ff.disabled = !ag.checked;
+    ff.onclick = async () => { ff.disabled = true; try { const r = await sb.rpc('link_forfeit', { p_token: token }); if (r.error) throw r.error;
+        lc.innerHTML = `<h2>Drive forfeited</h2><p>Your drive on <b>${esc(when)}</b> is cancelled and a <b>${money(i.fee)}</b> forfeit fee was added.</p>
+          <div class="note"><div>${i.payer === 'student' ? 'We just texted you a link to pay. Once it\'s paid you can request drives again.' : `<b>Your parent/guardian has been texted</b> to pay the fee. Once it's paid you can request drives again.`}</div></div><a class="btn" href="app.html">Open the app</a>`;
+      } catch (e) { lc.querySelector('#lerr').textContent = friendly(e); ff.disabled = false; } };
+    return;
+  }
+  // pay
+  if (!i.valid) { lc.innerHTML = `<h2>${esc(i.reason || 'Nothing is due.')}</h2><a class="btn p" href="app.html">Open the app</a>`; return; }
+  const pct = Number(S.settings?.card_fee_pct ?? 3);
+  const isForfeit = !!i.starts_at;
+  lc.innerHTML = `<h2>${isForfeit ? 'Forfeit fee due' : 'Balance due'}</h2>
+    <div class="lk-drive"><b>${money(i.due)}</b><span>${esc(i.student_first)}${isForfeit ? ` — drive ${esc(when)} (cancelled within 24 hours)` : ` — ${esc(SN())} account`}</span></div>
+    ${isForfeit ? `<p class="small">Paying this fee lets ${i.payer === 'student' ? 'you' : esc(i.student_first)} schedule drives again right away.</p>` : ''}
+    <button class="btn p big" id="pay" style="width:100%;justify-content:center">Pay ${money(i.due)} by card</button>
+    <div class="small muted mt">A ${Number(i.card_fee_pct ?? 3)}% card processing fee applies to card payments. To pay by Venmo, cash or check instead, call <a href="tel:${phone.replace(/\D/g,'')}">${esc(phone)}</a>.</div>
+    <div class="err" id="lerr"></div>`;
+  lc.querySelector('#pay').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Opening secure checkout…';
+    try { const r = await squareCheckout({ token }); location.href = r.url; }
+    catch (x) { lc.querySelector('#lerr').textContent = friendly(x); e.target.disabled = false; e.target.textContent = 'Try again'; } };
+}
+
+async function start() {
+  await loadBrand();
+  const jm = location.hash.match(/^#\/join\/([0-9a-f-]{36})/i); if (jm) return renderJoin(jm[1]);
+  const lm = location.hash.match(/^#\/(f|pay)\/([0-9a-f-]{36})/i); if (lm) return renderLink(lm[1] === 'f' ? 'forfeit' : 'pay', lm[2]);
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return renderLogin();
+  const { data: prof } = await sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+  if (!prof || !prof.active) { await sb.auth.signOut(); $app.innerHTML=''; toast('This account is not active. Contact the office.', true); return renderLogin(); }
+  S.profile = prof;
+  const st = await sb.from('settings').select('*'); (st.data||[]).forEach(r => S.settings[r.key] = r.value);
+  S.locations = (await sb.from('locations').select('*').order('name')).data || [];
+  if (isStaff()) {
+    S.staff = (await sb.from('profiles').select('*').in('role',['developer','admin','instructor']).order('full_name')).data || [];
+    S.staffMap = Object.fromEntries(S.staff.map(p => [p.id, p]));
+    S.vehicles = (await sb.from('vehicles').select('*').order('plate')).data || [];
+  } else {
+    const links = (await sb.from('student_users').select('student_id, relation').eq('profile_id', prof.id)).data || [];
+    S.rel = Object.fromEntries(links.map(l => [l.student_id, l.relation]));
+    const ids = links.map(l => l.student_id);
+    S.myStudents = ids.length ? ((await sb.from('students').select('*, classes(code, start_date, end_date, instructor_id)').in('id', ids)).data || []) : [];
+    S.curStudent = S.myStudents[0] || null;
+  }
+  window.onhashchange = () => { const m = document.getElementById('modal-root'); if (m) m.innerHTML = ''; route(); }; route();
+}
+sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.profile = null; renderLogin(); } });
+
+/* ---------------- shell & routing ---------------- */
+function navItems() {
+  const r = S.profile.role;
+  if (S.profile.role === 'parent') return [['billing','Payments','card']];
+  if (!isStaff()) { const pays = (S.myStudents || []).some(x => x.payer === 'student');
+    return [['home','Home','home'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat']].concat(pays ? [['billing','Payments','card']] : []); }
+  const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['slots','Open spots','plus']];
+  items.push(['payments','Payments','card']);
+  if (isMgr()) items.push(['records','Records','archive']);
+  items.push(['fleet','Fleet','car']);
+  items.push(['staff', isMgr() ? 'Staff' : 'My license', 'badge']);
+  items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar']);
+  if (isMgr()) items.push(['settings','Settings','gear']);
+  return items;
+}
+const PAGES = {};
+const defPage = () => isStaff() ? 'today' : (S.profile?.role === 'parent' ? 'billing' : 'home');
+function shell(title, actions='') {
+  const cur = (location.hash.slice(2).split('?')[0].split('/')[0]) || defPage();
+  const items = navItems();
+  const tabs = items.slice(0,4); const rest = items.slice(4);
+  const cnt = (k) => S.counts[k] ? `<span class="cnt">${S.counts[k]}</span>` : '';
+  $app.innerHTML = `<div class="shell">
+    <aside class="side"><div class="brand"><img src="logo.png" alt="${esc(SN())}">${''}</div>
+      <nav class="nav">${items.map(([k,l,i]) => `<a href="#/${k}" class="${cur===k?'on':''}">${ic(i)}${l}${cnt(k)}</a>`).join('')}</nav>
+      <div class="me"><div class="avatar">${initials(S.profile.full_name)}</div><div class="who" ${IMP()?'':'id="cpw" title="Change password" style="cursor:pointer"'}><b>${esc(S.profile.full_name)}</b><span>${ROLE_LABEL[S.profile.role]}</span></div>
+      <button class="btn g sm" id="tsz" title="Text size">A<span style="font-size:1.25em">A</span></button><button class="btn g sm" id="so" title="Sign out">${ic('out')}</button></div></aside>
+    <div class="main"><div class="stick">${IMP() ? `<div class="imp">${ic('users')}<span>Viewing the app as <b>${esc(S.profile.full_name)}</b> (${ROLE_LABEL[S.profile.role]}). Anything you do is saved as them.</span><button class="btn sm" id="impback">Return to ${esc(IMP().name)}</button></div>` : ''}<header class="top"><img class="mlogo" src="logo.png" alt="">${S.settings.demo_mode===true?'<span class="demo hide-d">DEMO</span>':''}<h1 class="hide-m">${esc(title)}</h1><span class="sp"></span>${actions}</header></div>
+      <div class="page"><h1 class="hide-d" style="font-size:20px;margin:0 0 14px">${esc(title)}</h1><div id="pg"></div></div></div>
+    <nav class="tabbar">${tabs.map(([k,l,i]) => `<a href="#/${k}" class="${cur===k?'on':''}">${ic(i)}${l.split(' ')[0]}${cnt(k)}</a>`).join('')}
+      <a href="javascript:void 0" id="morebtn" class="${rest.some(r=>r[0]===cur)?'on':''}">${ic('more')}More</a></nav></div>`;
+  document.getElementById('so').onclick = () => signOutOrReturn();
+  const ib = document.getElementById('impback'); if (ib) ib.onclick = returnToMe;
+  document.getElementById('morebtn').onclick = () => modal({ title:'Menu', body:`<div class="sheet">${rest.map(([k,l,i]) => `<a href="#/${k}" data-x>${ic(i)}${l}</a>`).join('')}<a href="javascript:void 0" id="tsz2"><b style="width:20px;text-align:center">A</b>${document.documentElement.classList.contains('big')?'Normal text size':'Larger text'}</a>${IMP()?'':`<a href="javascript:void 0" id="cpw2">${ic('gear')}Change password</a>`}<a href="javascript:void 0" id="so2">${ic('out')}Sign out (${esc(S.profile.full_name)})</a></div>`,
+    onOpen: (f, close) => { f.querySelectorAll('.sheet a[href^="#"]').forEach(a => a.addEventListener('click', close)); f.querySelector('#so2').onclick = () => { close(); signOutOrReturn(); }; f.querySelector('#tsz2').onclick = () => { close(); toggleTextSize(); }; const c2 = f.querySelector('#cpw2'); if (c2) c2.onclick = () => { close(); setTimeout(changePassword, 50); }; } });
+  const cpw = document.getElementById('cpw'); if (cpw) cpw.onclick = changePassword;
+  document.getElementById('tsz').onclick = toggleTextSize;
+  return document.getElementById('pg');
+}
+async function route() {
+  if (!S.profile) return;
+  const [page, ...args] = (location.hash.slice(2).split('?')[0] || defPage()).split('/');
+  if (page === 'requests' && isStaff()) { location.hash = '#/messages'; return; }
+  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
+  const fn = PAGES[allowed.includes(page) ? page : defPage()];
+  refreshCounts();
+  try { if (isMgr()) await loadPay(); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
+  window.scrollTo(0,0);
+}
+function setCount(key, count) { S.counts[key] = count||0; document.querySelectorAll(`a[href="#/${key}"]`).forEach(a => { let c=a.querySelector('.cnt'); if(!count){c&&c.remove();return;} if(!c){c=document.createElement('span');c.className='cnt';a.appendChild(c);} c.textContent=count; }); }
+async function refreshCounts() {
+  if (!isStaff()) return;
+  const { count } = await sb.from('drive_requests').select('*', { count:'exact', head:true }).eq('status','open').is('handled_by', null);
+  setCount('messages', count);
+}
+
+/* ---------------- easy-read + town tags ---------------- */
+function toggleTextSize() { const on = !document.documentElement.classList.contains('big'); document.documentElement.classList.toggle('big', on); try { localStorage.setItem('dos_big', on ? '1' : ''); } catch (e) {} toast(on ? 'Larger text on' : 'Normal text size'); }
+try { if (localStorage.getItem('dos_big')) document.documentElement.classList.add('big'); } catch (e) {}
+const TOWN_COLORS = ['#2563eb','#dc2626','#16a34a','#9333ea','#ea580c','#0891b2','#ca8a04','#db2777','#4f46e5','#059669','#b45309','#7c3aed'];
+const townColor = (t) => { const k = String(t||'').trim().toLowerCase(); if (!k) return '#9ca3af'; let h = 0; for (const ch of k) h = (h*31 + ch.charCodeAt(0)) >>> 0; return TOWN_COLORS[h % TOWN_COLORS.length]; };
+const townTag = (t) => t ? `<span class="town" style="--tc:${townColor(t)}"><i></i>${esc(t)}</span>` : '';
+const LIST = (k) => { const v = S.settings[k]; return Array.isArray(v) ? v : []; };
+let OUTLINE = [];
+async function loadOutline() { if (!OUTLINE.length) OUTLINE = must(await sb.from('course_outline').select('*').order('seq')); return OUTLINE; }
+const classChapters = (n) => OUTLINE.filter(o => o.class_no === n).map(o => o.label).join(' & ');
+const passPct = () => Number(S.settings.passing_pct ?? 75);
+
+/* ---------------- shared data ---------------- */
+async function loadPay() { if (!isMgr()) { S.pay = {}; return; } try { const rows = must(await sb.rpc('payment_status')); S.pay = Object.fromEntries(rows.map(r => [r.student_id, r])); } catch (e) { S.pay = {}; } }
+function payBadge(sid, full) { if (!isMgr()) return ''; const p = (S.pay||{})[sid]; if (!p || p.status === 'none') return '';
+  const m = { paid:['green','Paid'], partial:['amber','Partially paid'], unpaid:['red','Not paid'] }[p.status];
+  return `<span class="badge ${m[0]}" title="${money(p.paid)} of ${money(p.charged)} paid">${m[1]}${full && p.status!=='paid' ? ' · '+money(p.charged-p.paid)+' due' : ''}</span>`; }
+async function progressMap() { const rows = must(await sb.rpc('student_progress')); return Object.fromEntries(rows.map(r => [r.student_id, r])); }
+const LESSON_SEL = '*, student:students!lessons_student_id_fkey(id,first_name,last_name,class_id,kind,city), observer:students!lessons_observer_id_fkey(id,first_name,last_name,city), vehicles(plate)';
+function licenseAlerts(onlyMine) {
+  return (async () => {
+    const days = Number(S.settings.license_alert_days || 60);
+    let q = sb.from('instructors').select('*'); if (onlyMine) q = q.eq('profile_id', S.profile.id);
+    const rows = (await q).data || [];
+    return rows.filter(r => r.license_expires && daysUntil(r.license_expires) <= days && S.staffMap[r.profile_id]?.active !== false)
+      .map(r => ({ ...r, left: daysUntil(r.license_expires) }));
+  })();
+}
+const licenseHtml = (a) => !a.length ? '' : `<div class="note ${a.some(r=>r.left<=30)?'warn':''}">${ic('badge')}<div><b>${a.length===1 ? 'Instructor certificate expiring' : a.length+' instructor certificates expiring'}</b><div class="small">${a.map(r => `${esc(staffName(r.profile_id))} — ${r.left<0?'expired '+fmtDs(r.license_expires):fmtDs(r.license_expires)+' ('+r.left+' days)'}`).join(' · ')}</div></div>${isMgr()?'<a class="btn sm" href="#/staff">View</a>':''}</div>`;
+
+/* ---------------- lesson form ---------------- */
+async function lessonForm({ lesson, studentId, requestId, instructorId, slot } = {}) {
+  const students = (await sb.from('students').select('id,first_name,last_name,kind,status,night_consent,class_id,city').in('status',['enrolled','incomplete']).order('last_name')).data || [];
+  const prog = await progressMap();
+  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  const L = lesson || {};
+  const sid = L.student_id || studentId || '';
+  const myId = S.profile.id;
+  const clsInstr = async (id) => { const st = students.find(s => s.id === id); if (!st?.class_id) return ''; const c = (await sb.from('classes').select('instructor_id').eq('id', st.class_id).maybeSingle()).data; return c?.instructor_id || ''; };
+  const instrId = L.instructor_id || instructorId || (isInstr() ? myId : (await clsInstr(sid)) || '');
+  const defVeh = (id) => S.vehicles.find(v => v.instructor_id === id && v.active)?.id || '';
+  const S0 = L.starts_at ? L : slot || {};
+  const date = S0.starts_at ? localDate(new Date(S0.starts_at)) : localDate();
+  const time = S0.starts_at ? new Date(S0.starts_at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:TZ}) : '15:00';
+  const dur = S0.starts_at ? Math.min(120, durMin(S0.starts_at, S0.ends_at)) : 60;
+  await loadForf();
+  const stOpts = [['','Select student…']].concat(students.map(s => [s.id, `${s.last_name}, ${s.first_name}${s.city?' · '+s.city:''}${s.kind==='private'?' (private)':''} — drove ${hrs(prog[s.id]?.btw_min)}`]));
+  const obOpts = [['','No observer']].concat(students.filter(s=>s.kind==='driver_ed').map(s => [s.id, `${s.last_name}, ${s.first_name}${s.city?' · '+s.city:''} — observed ${hrs(prog[s.id]?.obs_min)}`]));
+  const vOpts = [['','—']].concat(S.vehicles.filter(v=>v.active).map(v => [v.id, `${v.plate}${v.description?' · '+v.description:''}${v.dual_control?'':' (no dual control)'}`]));
+  modal({ title: lesson ? 'Edit drive' : 'Schedule a drive', wide:true, submit: lesson ? 'Save changes' : 'Schedule drive',
+    body: `<div id="ffw">${sid && S.forf?.[sid] ? `<div class="note warn"><div><b>Forfeit fee unpaid — ${money(S.forf[sid])}</b><div class="small">This drive can't be booked until it's paid${isAdmin()?' (Admin can override below)':''}.</div></div></div>` : ''}</div>
+      ${slot ? `<div class="note"><div><b>Student asked for your open spot</b><div class="small">${fmtDT(slot.starts_at)} – ${fmtT(slot.ends_at)}</div></div></div>` : ''}
+      ${sel('student_id','Driver (behind the wheel)', stOpts, sid, 'required')}
+      ${sel('observer_id','Observer in back seat (optional)', obOpts, L.observer_id||'')}
+      <div class="fr3">${inp('date','Date', date, 'date','required')}${inp('time','Start time', time, 'time','required step="300"')}
+      ${sel('dur','Length', [[60,'1 hour'],[90,'1.5 hours'],[120,'2 hours (hours 7–10 only)']], dur)}</div>
+      <div class="fr">${isInstr() ? `<input type="hidden" name="instructor_id" value="${myId}">${inp('_i','Instructor', S.profile.full_name,'text','disabled')}` : sel('instructor_id','Instructor', [['','Select instructor…']].concat(instrs.map(p=>[p.id,p.full_name])), instrId, 'required')}
+      ${sel('vehicle_id','Vehicle', vOpts, L.vehicle_id || defVeh(instrId))}</div>
+      ${inp('pickup','Pickup location', L.pickup||'', 'text', 'placeholder="Home, high school, school office…"')}
+      ${isAdmin() ? inp('override_reason','Admin override reason (only to bypass a booking rule — logged)', L.override_reason||'') : ''}
+      <div class="small muted">Booking checks NH rules automatically: 6 a.m.–9 p.m. (10 p.m. with parent consent), 1 drive per student per day, 2-hour drives only after hour 6, max 10 hrs/day per instructor, dual-control vehicle.</div>`,
+    onOpen: (f) => { const isel = f.querySelector('[name=instructor_id]'); if (isel && isel.tagName==='SELECT') { isel.onchange = () => { const v = defVeh(isel.value); if (v) f.querySelector('[name=vehicle_id]').value = v; };
+        f.querySelector('[name=student_id]').addEventListener('change', async (e) => { if (lesson || instructorId) return; const ci = await clsInstr(e.target.value); if (ci) { isel.value = ci; isel.onchange(); } }); } },
+    onSubmit: async (d) => {
+      const st = students.find(s => s.id === d.student_id); if (!st) throw new Error('Choose a student.'); if (!d.instructor_id) throw new Error('Choose an instructor.');
+      const startsAt = toISO(d.date, d.time); const endsAt = new Date(new Date(startsAt).getTime() + Number(d.dur)*60000).toISOString();
+      const p = prog[d.student_id];
+      if (st.kind === 'driver_ed' && p && !lesson) {
+        const after = p.btw_min + Number(d.dur);
+        if (after >= 600 && p.first_drive && d.date < addDays(p.first_drive, 35) && !d.override_reason)
+          if (!confirm(`NH rule (Saf-C 3110.06): behind-the-wheel can't be completed in under 5 weeks. First drive was ${fmtD(p.first_drive)}, so hour 10 can't be before ${fmtD(addDays(p.first_drive,35))}. Save anyway?`)) return false;
+        if (p.btw_week_3h_count >= 1) toast('Heads up: this student already had one week with 3+ drive hours (allowed only once).');
+      }
+      const row = { student_id: d.student_id, observer_id: d.observer_id || null, instructor_id: d.instructor_id, vehicle_id: d.vehicle_id || null,
+        starts_at: startsAt, ends_at: endsAt, pickup: d.pickup || null, kind: st.kind === 'private' ? 'private' : 'driver_ed',
+        override_reason: d.override_reason || null };
+      if (lesson) must(await sb.from('lessons').update(row).eq('id', lesson.id));
+      else { const r = must(await sb.from('lessons').insert(row).select().single());
+        if (requestId) await sb.from('drive_requests').update({ status:'scheduled', handled_by: d.instructor_id, lesson_id: r.id }).eq('id', requestId);
+        if (slot) await sb.from('open_slots').update({ status:'booked' }).eq('id', slot.id); }
+      toast(lesson ? 'Drive updated' : `Drive scheduled — booking text queued for ${st.kind==='private'?'the driver':'student & parent'}`); route();
+    } });
+}
+async function completeForm(l) {
+  const st = localDate(new Date(l.starts_at));
+  const t = (d) => new Date(d).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:TZ});
+  const routes = S.settings.drive_routes || {};
+  const prev = must(await sb.from('lessons').select('hour_no, areas, rating, starts_at, instructor_id').eq('student_id', l.student_id).eq('status','completed').neq('id', l.id).order('starts_at', { ascending:false }).limit(1));
+  const guess = l.hour_no || String(Math.min(10, (prev[0] && /^\d+$/.test(prev[0].hour_no||'') ? Number(prev[0].hour_no) + 1 : 1)));
+  const dur = durMin(l.starts_at, l.ends_at);
+  const order = (h) => { const n = parseFloat(h); return h.includes('&') ? n + 0.5 : n; };
+  const allHours = Object.keys(routes).sort((a,b) => order(a) - order(b));
+  const fits = (h) => dur > 60 ? h.includes('&') : !h.includes('&');
+  const startHour = (dur > 60 ? allHours.find(h => fits(h) && h.startsWith(guess)) : guess) || allHours.find(fits);
+  const curRoute = l.description && Object.values(routes).flat().includes(l.description) ? l.description : (routes[startHour]||[])[0];
+  const lessonSelect = `<select class="i big-sel" name="route" id="routeSel" required>${allHours.map(h => `<optgroup label="${h.includes('&') ? `Hours ${h} — 2-hour drive` : `Hour ${h}`}${fits(h)?'':' (other length)'}">${(routes[h]||[]).map(r => `<option value="${esc(r)}" data-h="${h}" ${r===curRoute?'selected':''}>${esc(r)}</option>`).join('')}</optgroup>`).join('')}</select>`;
+  const sect = (name, label, list, picked, hint='') => `<details class="sect" ${picked.length?'open':''}><summary><b>${label}</b><span class="cnt" data-cnt="${name}">${picked.length?picked.length+' picked':'Tap to choose'}</span></summary>${hint?`<div class="small muted" style="margin:0 0 8px">${hint}</div>`:''}${chips(name, list, picked)}</details>`;
+  const chips = (name, list, sel=[]) => `<div class="chipsel" data-name="${name}">${list.map(v => `<label class="cs"><input type="checkbox" value="${esc(v)}" ${sel.includes(v)?'checked':''}><span>${esc(v)}</span></label>`).join('')}</div>`;
+  modal({ title:`Log drive — ${sname(l.student)}`, submit:'Save drive', wide:true,
+    body:`${prev[0]?.areas?.length ? `<div class="note"><div><b>Work on from last time</b><div class="small">${prev[0].areas.map(esc).join(', ')} <span class="muted">— ${esc(staffName(prev[0].instructor_id))}, ${fmtDs(prev[0].starts_at)}</span></div></div></div>` : ''}
+      <div class="step"><span>1</span>What was this drive?</div>
+      <label class="f"><span>Driving lesson <small class="muted">— all ${Object.values(routes).flat().length} lessons from the drive sheet, by hour</small></span>${lessonSelect}</label>
+      <div class="fr">${inp('start','Actual start', t(l.starts_at), 'time','required')}${inp('end','Actual end', t(l.ends_at), 'time','required')}</div>
+      <div class="step"><span>2</span>How did it go?</div>
+      ${sect('topics', 'Topics covered', LIST('lesson_topics'), l.topics||[])}
+      ${sect('areas', 'Needs more work', LIST('areas_need_work'), l.areas||[], 'The next instructor sees these first')}
+      <div class="fr">${sel('rating','Rating', [['','— optional —']].concat(LIST('instructor_ratings').map(x=>[x,x])), l.rating||'')}${sel('misc','Extra activity', [['','— optional —']].concat(LIST('misc_activities').map(x=>[x,x])), l.misc||'')}</div>
+      ${txt('note','Private note for staff (optional)','', 'rows="2" placeholder="Students and parents never see this"')}
+      <div class="small muted">Use drive time only, not pickup travel.</div>`,
+    onOpen: (f) => {
+
+      f.querySelectorAll('.chipsel').forEach(c => c.onchange = () => { const n = c.querySelectorAll('input:checked').length; f.querySelector(`[data-cnt="${c.dataset.name}"]`).textContent = n ? n + ' picked' : 'Tap to choose'; }); },
+    onSubmit: async (d, f) => {
+      const pick = (n) => [...f.querySelectorAll(`[data-name="${n}"] input:checked`)].map(i => i.value);
+      const a = toISO(st, d.start), b = toISO(st, d.end); if (b <= a) throw new Error('End time must be after start.');
+      if (!d.route) throw new Error('Choose the driving lesson.');
+      d.hour_no = f.querySelector('#routeSel').selectedOptions[0]?.dataset.h || null;
+      must(await sb.from('lessons').update({ status:'completed', actual_start:a, actual_end:b, starts_at:a, ends_at:b, hour_no:d.hour_no, description:d.route, route:d.route,
+        topics:pick('topics'), areas:pick('areas'), rating:d.rating||null, misc:d.misc||null }).eq('id', l.id));
+      if (d.note.trim()) must(await sb.from('lesson_notes').insert({ student_id: l.student_id, lesson_id: l.id, body: d.note, author_id: S.profile.id }));
+      toast('Drive saved'); route();
+    } });
+}
+
+
+/* manager: pick an instructor (shows how busy they are that day) */
+async function pickInstructor({ title, dateISO, current, submit = 'Assign', extra = '', onPick }) {
+  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  let load = {};
+  if (dateISO) { const d = localDate(new Date(dateISO)); const ls = must(await sb.from('lessons').select('instructor_id,starts_at,ends_at').eq('status','scheduled').gte('starts_at', toISO(d,'00:00')).lt('starts_at', toISO(addDays(d,1),'00:00')));
+    ls.forEach(l => load[l.instructor_id] = (load[l.instructor_id]||0) + durMin(l.starts_at, l.ends_at)); }
+  modal({ title, submit, body: `<div class="pick">${instrs.map(p => `<label class="pk"><input type="radio" name="iid" value="${p.id}" ${p.id===current?'checked':''} required><span><b>${esc(p.full_name)}</b>${p.area?`<small>${esc(p.area)}</small>`:''}${dateISO?`<small>${load[p.id]?hrs(load[p.id])+' of drives that day':'free that day'}</small>`:''}</span></label>`).join('')}</div>${extra}`,
+    onSubmit: async (d) => { if (!d.iid) throw new Error('Pick an instructor.'); return onPick(d.iid, d); } });
+}
+async function lessonAction(l, act) {
+  if (act === 'complete') return completeForm(l);
+  if (act === 'edit') return lessonForm({ lesson: l });
+  if (act === 'menu') { const past = new Date(l.ends_at) < new Date();
+    const opts = [past?null:['complete','Log drive','p'], ['edit','Change date, time or details',''], isMgr()?['reassign','Give to another instructor','']:null, ['cancel','Cancel drive',''], ['forfeit','Mark as forfeit (no-show / late cancel)','d']].filter(Boolean);
+    const m = modal({ title: `${sname(l.student)} — ${fmtDT(l.starts_at)}`, body: `<div class="menu">${opts.map(([a,t,c]) => `<button type="button" class="btn ${c} big" data-ma="${a}">${t}</button>`).join('')}</div>` });
+    m.form.querySelectorAll('[data-ma]').forEach(b => b.onclick = () => { m.close(); lessonAction(l, b.dataset.ma); }); return; }
+  if (act === 'reassign') return pickInstructor({ title: `Reassign drive — ${sname(l.student)}, ${fmtDT(l.starts_at)}`, dateISO: l.starts_at, current: l.instructor_id, submit: 'Reassign drive',
+    extra: `<div class="small muted mt">The vehicle switches to the new instructor's car. NH booking rules (overlaps, 10 hrs/day) are checked.</div>`,
+    onPick: async (iid) => { if (iid === l.instructor_id) return; const veh = S.vehicles.find(v => v.instructor_id === iid && v.active)?.id || l.vehicle_id;
+      must(await sb.from('lessons').update({ instructor_id: iid, vehicle_id: veh }).eq('id', l.id)); toast(`Drive reassigned to ${staffName(iid)}`); route(); } });
+  const hoursOut = (new Date(l.starts_at) - Date.now())/3600000;
+  if (act === 'cancel') {
+    const late = hoursOut < 24;
+    modal({ title:'Cancel drive', submit:'Cancel drive', danger:true,
+      body: `${late ? `<div class="alert">This is within 24 hours of the drive. School policy: a late cancellation is a forfeit ($${S.settings.forfeit_fee??130} flat fee). Use “Forfeit” to charge it, or cancel without a charge here.</div>`:''}${txt('reason','Reason','', 'required')}`,
+      onSubmit: async (d) => { must(await sb.from('lessons').update({ status:'cancelled', cancelled_at:new Date().toISOString(), cancel_reason:d.reason }).eq('id', l.id)); toast('Drive cancelled'); route(); } });
+  }
+  if (act === 'forfeit') {
+    const fee = Number(S.settings.forfeit_fee ?? 130);
+    modal({ title:'Mark as forfeit (no-show / late cancel)', submit:'Mark forfeit', danger:true,
+      body: `<p>${esc(sname(l.student))} · ${fmtDT(l.starts_at)}</p>${txt('reason','What happened','', 'required')}<div class="note warn"><div><b>A ${money(fee)} forfeit fee is added automatically.</b><div class="small">No new drives can be booked for this student until a parent pays it.${isMgr()?' Office can waive it on the student\'s Billing tab.':''}</div></div></div>`,
+      onSubmit: async (d) => {
+        must(await sb.from('lessons').update({ status:'forfeit', cancelled_at:new Date().toISOString(), cancel_reason:d.reason }).eq('id', l.id));
+        toast('Marked as forfeit'); route(); } });
+  }
+}
+function driveRow(l, opts={}) {
+  const canAct = isMgr() || l.instructor_id === S.profile.id;
+  const past = new Date(l.ends_at) < new Date();
+  const statusB = { scheduled: past ? '<span class="st amber">Needs log</span>' : '', completed:'<span class="st green">Done</span>', forfeit:'<span class="st red">Forfeit</span>', cancelled:'<span class="st">Cancelled</span>', excused:'<span class="st">Excused</span>' }[l.status] || '';
+  const pay = isMgr() ? (S.pay||{})[l.student_id] : null;
+  const payTxt = pay && pay.status && pay.status !== 'paid' ? `<span class="st ${pay.status==='partial'?'amber':'red'}">${pay.status==='partial'?'Partly paid':'Not paid'}</span>` : '';
+  const who = [l.instructor_id !== S.profile.id || isMgr() ? esc((l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name || ''))) : 'You', l.vehicles?.plate ? esc(l.vehicles.plate) : '', l.pickup ? 'Pickup: ' + esc(l.pickup) : ''].filter(Boolean).join(' · ');
+  const btn = !canAct || l.status !== 'scheduled' ? '' : past
+    ? `<button class="btn p" data-l="${l.id}" data-a="complete">Log drive</button><button class="btn g more" data-l="${l.id}" data-a="menu" title="More options">•••</button>`
+    : `<button class="btn" data-l="${l.id}" data-a="menu">Options</button>`;
+  return `<div class="drv calm"><div class="tm">${fmtT(l.starts_at)}<span>${hrs(durMin(l.starts_at,l.ends_at))}${l.hour_no?` · Hour ${esc(l.hour_no)}`:''}</span></div>
+    <div class="inf"><div class="nm"><a href="#/student/${l.student_id}">${esc(sname(l.student))}</a>${townTag(l.student?.city)}${l.student?.kind==='private'?'<span class="st">Private</span>':''}${statusB}${payTxt}</div>
+      <div class="s">${who}</div>
+      ${l.observer ? `<div class="s">Observer: <a href="#/student/${l.observer.id}">${esc(sname(l.observer))}</a>${townTag(l.observer.city)}</div>`:''}
+      ${l.status==='completed' && l.description ? `<div class="s">${esc(l.description)}${l.areas?.length?` — <span class="muted">work on ${l.areas.map(esc).join(', ')}</span>`:''}</div>`:''}</div>
+    ${btn ? `<div class="act">${btn}</div>` : ''}</div>`;
+}
+
+function bindDrives(el, lessons) { el.querySelectorAll('[data-l]').forEach(b => b.onclick = () => lessonAction(lessons.find(x => x.id === b.dataset.l), b.dataset.a)); }
+
+/* ================= STAFF PAGES ================= */
+const SESS_SEL = '*, classes(id,code,instructor_id,instructor_ids,locations(name))';
+const sessTeacher = (s) => s.taught_by || s.classes?.instructor_id;
+const iTeach = (s) => s.taught_by === S.profile.id || (!s.taught_by && (s.classes?.instructor_id === S.profile.id || (s.classes?.instructor_ids||[]).includes(S.profile.id)));
+const sessRow = (s, showDate) => `<div class="drv teach" onclick="location.hash='#/class/${s.class_id}/attendance/${s.id}'">
+    <div class="tm">${fmtTime(s.start_time)}<span>${showDate ? fmtDs(s.date) : hrs(sessMin(s))}</span></div>
+    <div class="inf"><div class="b">${ic('book')} Teaching <b>Class ${s.class_no || '?'}</b> · ${esc(classChapters(s.class_no) || s.topic || '')}</div>
+      <div class="s">${esc(s.classes?.code||'')} · ${esc(s.classes?.locations?.name||'')} · ${esc(staffName(sessTeacher(s)))}</div></div>
+    <div class="act"><span class="btn sm">Attendance</span></div></div>`;
+
+const grouped = (ls) => { let last = ''; return ls.map(l => { const d = fmtDs(l.starts_at); const h = d !== last ? `<div class="day">${d}</div>` : ''; last = d; return h + driveRow(l); }).join(''); };
+PAGES.today = async () => {
+  const pg = shell('Today', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
+  document.getElementById('nd').onclick = () => lessonForm();
+  await loadOutline();
+  const today = localDate(); const start = toISO(today,'00:00'), end = toISO(addDays(today,1),'00:00');
+  let q = sb.from('lessons').select(LESSON_SEL).gte('starts_at', start).lt('starts_at', end).neq('status','cancelled').order('starts_at');
+  if (isInstr()) q = q.eq('instructor_id', S.profile.id);
+  await loadForf();
+  const [lessons, sessions, needLog, alerts, openReq] = await Promise.all([
+    q.then(must),
+    sb.from('class_sessions').select(SESS_SEL).gte('date', today).lte('date', addDays(today, 7)).order('date').order('start_time').then(must),
+    (() => { let x = sb.from('lessons').select(LESSON_SEL).eq('status','scheduled').lt('ends_at', new Date().toISOString()).order('starts_at').limit(20); if (isInstr()) x = x.eq('instructor_id', S.profile.id); return x.then(must); })(),
+    licenseAlerts(isInstr()),
+    sb.from('drive_requests').select('id', { count:'exact', head:true }).eq('status','open').is('handled_by', null)
+  ]);
+  const todaySess = sessions.filter(s => s.date === today && (!isInstr() || iTeach(s)));
+  const myWeek = sessions.filter(s => iTeach(s) && s.date > today).slice(0, 6);
+  pg.innerHTML = `${licenseHtml(alerts)}
+    <div class="grid g4 stats mb">
+      <a class="card stat" href="#/schedule"><div class="l">${isInstr()?'My drives today':'Drives today'}</div><div class="v">${lessons.length}</div><div class="s">${hrs(lessons.reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0))} behind the wheel</div></a>
+      <a class="card stat" href="#/messages"><div class="l">Drive requests waiting</div><div class="v" style="color:${openReq.count?'var(--red)':'inherit'}">${openReq.count||0}</div><div class="s">Open the inbox →</div></a>
+      <div class="card stat"><div class="l">${isInstr()?'I teach today':'Classes today'}</div><div class="v">${todaySess.length}</div><div class="s">${todaySess.map(s=>'Class '+s.class_no).join(', ')||'None'}</div></div>
+      <a class="card stat" href="#/students?need=1"><div class="l">Students who need drives</div><div class="v">→</div><div class="s">Find students near you</div></a>
+    </div>
+    ${needLog.length ? `<div class="card mb"><div class="hd"><h3>${isInstr()?'Drives you still need to log':'Drives waiting to be logged'}</h3><span class="badge amber">${needLog.length}</span><span class="sp"></span>${needLog.length>4?`<button class="btn sm g" id="shall">Show all</button>`:''}</div><div class="bd np tw" id="nl">${driveTable(needLog.slice(0,4))}</div></div>`:''}
+    <div class="card mb"><div class="hd"><h3>${isInstr()?'My day':'Today'}</h3><span class="small muted">${fmtD(today)}</span><span class="sp"></span><a class="btn sm" href="#/schedule">Full schedule</a></div><div class="bd np tw">${driveTable(lessons, todaySess, { dayLabel:false, empty:'Nothing scheduled today.' })}</div></div>
+    <div class="card"><div class="hd"><h3>${isInstr()?'My next classes to teach':'Classes this week'}</h3></div><div class="bd np tw">${driveTable([], (isInstr() ? myWeek : sessions.filter(s => s.date > today).slice(0,8)), { empty:'No classes coming up.' })}</div></div>`;
+  const sa = pg.querySelector('#shall'); if (sa) sa.onclick = () => { pg.querySelector('#nl').innerHTML = driveTable(needLog); sa.remove(); bindDrives(pg.querySelector('#nl'), needLog); };
+  bindDrives(pg, lessons.concat(needLog));
+};
+
+
+/* ---------- spreadsheet-style drive table (used on Schedule, Today, Student) ---------- */
+async function loadForf() { if (!isStaff()) return {}; try { const r = must(await sb.rpc('forfeits_due')); S.forf = Object.fromEntries(r.map(x => [x.student_id, Number(x.amount)])); } catch (e) { S.forf = S.forf || {}; } return S.forf; }
+const forfFlag = (sid) => isStaff() && S.forf && S.forf[sid] ? `<div class="ff">⚠ Forfeit fee unpaid · ${money(S.forf[sid])}</div>` : '';
+const lessonName = (l) => { const r = (l.description || l.route || '').replace(/^\s*[\d&]+\s*-\s*/, ''); return r; };
+function lessonCells(l) {
+  const canAct = isMgr() || l.instructor_id === S.profile.id;
+  const past = new Date(l.ends_at) < new Date();
+  const st = { scheduled: past ? ['amber','Needs log'] : ['blue','Scheduled'], completed:['green','Done'], forfeit:['red','Forfeit'], cancelled:['','Cancelled'], excused:['','Excused'] }[l.status] || ['', l.status];
+  const pay = isMgr() ? (S.pay||{})[l.student_id] : null;
+  const payTxt = pay && pay.status && pay.status !== 'paid' && pay.status !== 'none' ? `<div class="sub ${pay.status==='partial'?'amber':'red'}">${pay.status==='partial'?'Partly paid':'Not paid'}</div>` : '';
+  const act = !canAct || l.status !== 'scheduled' ? '' : past
+    ? `<button class="btn sm p" data-l="${l.id}" data-a="complete">Log drive</button><button class="btn sm g more" data-l="${l.id}" data-a="menu" title="More">•••</button>`
+    : `<button class="btn sm" data-l="${l.id}" data-a="menu">Options</button>`;
+  return `<td class="c-time"><b>${fmtT(l.starts_at)}</b><div class="sub">${hrs(durMin(l.starts_at,l.ends_at))}</div></td>
+    <td class="c-who"><a class="b" href="#/student/${l.student_id}">${esc(sname(l.student))}</a>${l.student?.kind==='private'?' <span class="tag">Private</span>':''}<div class="sub">${townTag(l.student?.city)||'&nbsp;'}</div>${forfFlag(l.student_id)}</td>
+    <td class="c-les">${l.hour_no?`<b>Hour ${esc(l.hour_no)}</b>`:'<span class="muted nil">—</span>'}${lessonName(l)?`<div class="sub">${esc(lessonName(l))}</div>`:''}</td>
+    <td class="c-ins">${esc(l.instructor_id === S.profile.id && !isMgr() ? 'You' : (l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name || '')))}${l.vehicles?.plate?`<div class="sub">${esc(l.vehicles.plate)}</div>`:''}</td>
+    <td class="c-obs">${l.observer ? `<a href="#/student/${l.observer.id}">${esc(sname(l.observer))}</a><div class="sub">${townTag(l.observer.city)}</div>` : '<span class="muted nil">—</span>'}</td>
+    <td class="c-st"><span class="st ${st[0]}">${st[1]}</span>${payTxt}</td>
+    <td class="c-act">${act}</td>`;
+}
+function sessCells(s) {
+  return `<td class="c-time"><b>${fmtTime(s.start_time)}</b><div class="sub">${hrs(sessMin(s))}</div></td>
+    <td class="c-who"><a class="b" href="#/class/${s.class_id}">${ic('book')} Class ${s.class_no||'?'}</a><div class="sub">${esc(s.classes?.code||'')}</div></td>
+    <td class="c-les"><b>${esc(classChapters(s.class_no)||s.topic||'')}</b><div class="sub">Classroom</div></td>
+    <td class="c-ins">${esc(staffName(sessTeacher(s)))}${s.taught_by && s.taught_by !== s.classes?.instructor_id ? '<div class="sub amber">Substitute</div>':''}</td>
+    <td class="c-obs c-room">${esc(s.classes?.locations?.name||'')}</td>
+    <td class="c-st"><span class="st purple">Class</span></td>
+    <td class="c-act"><a class="btn sm" href="#/class/${s.class_id}/attendance/${s.id}">Attendance</a></td>`;
+}
+function driveTable(lessons, sessions = [], { days = null, empty = 'Nothing scheduled.', dayLabel = true } = {}) {
+  const items = lessons.map(l => ({ t: new Date(l.starts_at), d: localDate(new Date(l.starts_at)), l }))
+    .concat(sessions.map(s => ({ t: new Date(toISO(s.date, (s.start_time||'00:00').slice(0,5))), d: s.date, s })))
+    .sort((a,b) => a.t - b.t);
+  const dl = days || [...new Set(items.map(i => i.d))];
+  const head = `<thead><tr><th>Time</th><th>Student</th><th>Lesson</th><th>Instructor</th><th>Observer / room</th><th>Status</th><th></th></tr></thead>`;
+  let body = '';
+  dl.forEach(d => { const its = items.filter(i => i.d === d);
+    if (dayLabel) { const nd = its.filter(i => i.l && i.l.status !== 'cancelled').length, nc = its.filter(i => i.s).length;
+      body += `<tr class="dayrow ${d===localDate()?'today':''}"><td colspan="7">${d===localDate()?'Today · ':''}${fmtDs(d)}<span>${nd} drive${nd===1?'':'s'}${nc?` · ${nc} class${nc===1?'':'es'}`:''}</span></td></tr>`; }
+    const acc = (l) => l.status === 'scheduled' ? (new Date(l.ends_at) < new Date() ? 'amber' : 'blue') : ({ completed:'green', forfeit:'red' }[l.status] || 'grey');
+    body += its.map(i => `<tr class="${i.s?'sess ac-purple':'ac-'+acc(i.l)} ${i.l && i.l.status==='cancelled'?'dim':''}">${i.s ? sessCells(i.s) : lessonCells(i.l)}</tr>`).join('');
+
+  });
+  return items.length || days ? `<table class="t stack tbl drv-t">${head}<tbody>${body}</tbody></table>` : `<div class="empty">${empty}</div>`;
+}
+
+PAGES.schedule = async () => {
+  const pg = shell('Schedule', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
+  document.getElementById('nd').onclick = () => lessonForm();
+  await loadOutline();
+  const params = new URLSearchParams(location.hash.split('?')[1]||'');
+  const monday = mondayOf(params.get('w') || localDate());
+  const who = params.get('i') ?? '';
+  let q = sb.from('lessons').select(LESSON_SEL).gte('starts_at', toISO(monday,'00:00')).lt('starts_at', toISO(addDays(monday,7),'00:00')).order('starts_at');
+  if (who) q = q.eq('instructor_id', who);
+  const [lessons, sessions] = await Promise.all([ q.then(must), sb.from('class_sessions').select(SESS_SEL).gte('date', monday).lte('date', addDays(monday,6)).order('start_time').then(must), loadForf() ]);
+  const sess = who ? sessions.filter(s => sessTeacher(s) === who || (!s.taught_by && (s.classes?.instructor_ids||[]).includes(who))) : sessions;
+  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  const go = (w, i) => location.hash = `#/schedule?w=${w}&i=${i}`;
+  const days = [...Array(7)].map((_,i) => addDays(monday,i));
+  pg.innerHTML = `<div class="row mb">
+      <button class="btn sm" id="pw">${ic('left')}</button><b>${fmtD(monday)} – ${fmtD(addDays(monday,6))}</b><button class="btn sm" id="nw">${ic('right')}</button><button class="btn sm" id="tw">This week</button>
+      <span class="sp"></span><a class="btn sm" href="#/slots">${ic('plus')}Open spots</a><select class="i" id="who" style="width:auto"><option value="">Everyone</option>${instrs.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${p.id===S.profile.id?'Just me':esc(p.full_name)}</option>`).join('')}</select></div>
+    <div class="card"><div class="bd np tw">${driveTable(lessons, sess, { days })}</div></div>
+    <div class="row small muted mt"><span><i class="dot" style="background:var(--blue)"></i>Scheduled</span><span><i class="dot" style="background:var(--amber)"></i>Needs log</span><span><i class="dot" style="background:var(--green)"></i>Done</span><span><i class="dot" style="background:var(--red)"></i>Forfeit</span><span><i class="dot" style="background:#7c3aed"></i>Class</span></div>`;
+  pg.querySelector('#pw').onclick = () => go(addDays(monday,-7), who);
+  pg.querySelector('#nw').onclick = () => go(addDays(monday,7), who);
+  pg.querySelector('#tw').onclick = () => go(localDate(), who);
+  pg.querySelector('#who').onchange = (e) => go(monday, e.target.value);
+  bindDrives(pg, lessons);
+};
+
+/* ---------- inbox: drive requests + conversations ---------- */
+async function requestsView(el) {
+  const prog = await progressMap();
+  const [reqs] = await Promise.all([ sb.from('drive_requests').select('*, students(id,first_name,last_name,kind,class_id,city,classes(code,instructor_id)), lessons(starts_at,ends_at,instructor_id), open_slots(id,starts_at,ends_at,instructor_id)').eq('status','open').order('created_at').then(must), loadForf() ]);
+  const open = reqs.filter(r => isMgr() || !r.handled_by || r.handled_by === S.profile.id);
+  const towns = [...new Set(open.map(r => r.students?.city).filter(Boolean))].sort();
+  let town = '';
+  const kindL = { book:'Wants a drive', change:'Change request', cancel:'Cancel request' };
+  const draw = () => {
+    const list = open.filter(r => !town || r.students?.city === town).filter(r => isMgr() || !r.open_slots || r.open_slots.instructor_id === S.profile.id).sort((a,b) => (b.preferred_instructor_id===S.profile.id) - (a.preferred_instructor_id===S.profile.id));
+    el.innerHTML = `<div class="chips mb"><button class="chip ${!town?'on':''}" data-t="">All towns <span>${open.length}</span></button>${towns.map(t => `<button class="chip ${town===t?'on':''}" data-t="${esc(t)}"><i class="dot" style="background:${townColor(t)}"></i>${esc(t)} <span>${open.filter(r=>r.students?.city===t).length}</span></button>`).join('')}</div>
+      <div class="card"><div class="bd np tw">${list.length ? `<table class="t stack tbl req-t"><thead><tr><th>Student</th><th>Wants</th><th>When they're free</th><th>Progress</th><th>Sent</th><th></th></tr></thead><tbody>${list.map(r => { const p = prog[r.student_id] || {}; const mine = r.handled_by === S.profile.id; const pref = r.preferred_instructor_id;
+        const kind = r.open_slots ? 'Your open spot' : kindL[r.kind];
+        return `<tr class="${pref===S.profile.id || r.open_slots?.instructor_id===S.profile.id ? 'pref' : ''}">
+          <td class="c-who"><a class="b" href="#/student/${r.student_id}">${esc(sname(r.students))}</a><div class="sub">${townTag(r.students?.city)||'&nbsp;'}</div>${forfFlag(r.student_id)}</td>
+          <td><span class="st ${r.kind==='cancel'?'red':r.kind==='change'?'amber':'blue'}">${r.open_slots && r.open_slots.instructor_id!==S.profile.id ? 'Open spot' : kind}</span>
+            ${pref?`<div class="sub ${pref===S.profile.id?'green':''}">${pref===S.profile.id?'★ Asked for you':'Prefers '+esc(staffName(pref))}</div>`:''}
+            ${r.handled_by && r.handled_by!==S.profile.id?`<div class="sub amber">Taken by ${esc(staffName(r.handled_by))}</div>`:''}${mine && isInstr()?'<div class="sub green">Yours</div>':''}</td>
+          <td class="c-msg">${r.open_slots ? `<b>${fmtDT(r.open_slots.starts_at)} – ${fmtT(r.open_slots.ends_at)}</b>${r.open_slots.instructor_id!==S.profile.id?`<div class="sub">${esc(staffName(r.open_slots.instructor_id))}'s spot</div>`:''}` : r.lessons ? `<b>Drive ${fmtDT(r.lessons.starts_at)}</b><div class="sub">with ${esc(staffName(r.lessons.instructor_id))}</div>` : ''}${r.availability && !r.open_slots ? `<div>${esc(r.availability)}</div>`:''}${r.message?`<div class="sub">${esc(r.message)}</div>`:''}</td>
+          <td><div class="sub">${r.students?.kind==='private'?'Private driver':esc(r.students?.classes?.code||'')}</div>Drove <b>${hrs(p.btw_min)}</b>/10h<div class="sub">Observed ${hrs(p.obs_min)}/6h</div></td>
+          <td class="c-time"><b>${fmtDs(r.created_at)}</b></td>
+          <td class="c-act">${r.kind==='book' ? `<button class="btn sm p" data-take="${r.id}">${mine||isMgr()?'Schedule it':'I\'ll take it'}</button>` : `<button class="btn sm p" data-o="${r.id}">Open drive</button>`}${isMgr() && r.kind==='book'?`<button class="btn sm" data-as="${r.id}">${r.handled_by?'Reassign':'Assign'}</button>`:''}${isMgr()?`<button class="btn sm g" data-c="${r.id}">Close</button>`:''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No drive requests right now.</div>'}</div></div>
+      <p class="small muted">Requests from every student come here. Pick the ones near you (look for your town's color). Once you take one, it disappears for everyone else.</p>`;
+    el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { town = b.dataset.t; draw(); });
+    el.querySelectorAll('[data-take]').forEach(b => b.onclick = async () => { const r = reqs.find(x => x.id === b.dataset.take);
+      if (!r.handled_by && !isMgr()) { const up = await sb.from('drive_requests').update({ handled_by:S.profile.id, claimed_at:new Date().toISOString() }).eq('id', r.id).is('handled_by', null).select();
+        if (!up.data?.length) { toast('Someone just took this one.', true); return route(); } r.handled_by = S.profile.id; }
+      lessonForm({ studentId: r.student_id, requestId: r.id, instructorId: r.handled_by || r.open_slots?.instructor_id || undefined, slot: r.open_slots || undefined }); });
+    el.querySelectorAll('[data-o]').forEach(b => b.onclick = async () => { const r = reqs.find(x => x.id === b.dataset.o);
+      const l = must(await sb.from('lessons').select(LESSON_SEL).eq('id', r.lesson_id).single());
+      await sb.from('drive_requests').update({ status:'closed', handled_by:S.profile.id }).eq('id', r.id);
+      if (r.kind === 'cancel') lessonAction(l, 'cancel'); else lessonForm({ lesson: l }); });
+    el.querySelectorAll('[data-as]').forEach(b => b.onclick = () => { const r = reqs.find(x => x.id === b.dataset.as);
+      pickInstructor({ title: `Assign ${sname(r.students)}'s request`, current: r.handled_by || r.preferred_instructor_id, submit: 'Assign',
+        extra: `<label class="chk mt"><input type="checkbox" name="now"> Schedule the drive now (otherwise it goes to their inbox to schedule)</label>`,
+        onPick: async (iid, d) => { must(await sb.from('drive_requests').update({ handled_by: iid, claimed_at: new Date().toISOString() }).eq('id', r.id));
+          if (d.now) { setTimeout(() => lessonForm({ studentId: r.student_id, requestId: r.id, instructorId: iid }), 50); } else { toast(`Assigned to ${staffName(iid)}`); route(); } } }); });
+    el.querySelectorAll('[data-c]').forEach(b => b.onclick = async () => { must(await sb.from('drive_requests').update({ status:'closed', handled_by:S.profile.id }).eq('id', b.dataset.c)); toast('Request closed'); route(); });
+  };
+  draw();
+}
+
+
+/* ---------- "Just ask": instructor open spots ---------- */
+PAGES.slots = async () => {
+  const pg = shell('Open spots', `<button class="btn p" id="ns">${ic('plus')}<span class="hide-m">Add open spot</span></button>`);
+  let q = sb.from('open_slots').select('*').gte('ends_at', new Date().toISOString()).order('starts_at');
+  if (!isMgr()) q = q.eq('instructor_id', S.profile.id);
+  const [slots, asks] = await Promise.all([ q.then(must), sb.from('drive_requests').select('slot_id, students(first_name,last_name)').not('slot_id','is',null).eq('status','open').then(must) ]);
+  const askers = (id) => asks.filter(a => a.slot_id === id).map(a => sname(a.students));
+  const stLbl = { open:['blue','Open'], asked:['amber','Student asked'], booked:['green','Booked'], closed:['','Closed'] };
+  pg.innerHTML = `<div class="note"><div><b>Just ask</b><div class="small">Got a gap in your day? Post it here. Students see it in their app and can ask for it — you get the request in your Inbox and book it with one tap.</div></div></div>
+    <div class="card"><div class="bd np tw">${slots.length ? `<table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th>${isMgr()?'<th>Instructor</th>':''}<th>Area / note</th><th>Status</th><th></th></tr></thead><tbody>${slots.map(o => `<tr><td class="c-time"><b>${fmtDs(o.starts_at)}</b></td><td>${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}<div class="sub">${hrs(durMin(o.starts_at,o.ends_at))}</div></td>${isMgr()?`<td>${esc(staffName(o.instructor_id))}</td>`:''}<td>${esc(o.area||'')}${o.note?`<div class="sub">${esc(o.note)}</div>`:''}</td><td><span class="st ${stLbl[o.status][0]}">${stLbl[o.status][1]}</span>${askers(o.id).length?`<div class="sub">${esc(askers(o.id).join(', '))}</div>`:''}</td><td class="c-act">${askers(o.id).length?'<a class="btn sm p" href="#/messages">See request</a>':''}${o.status!=='booked'?`<button class="btn sm" data-del="${o.id}">Remove</button>`:''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No open spots posted. Tap “Add open spot” when you have free time.</div>'}</div></div>`;
+  pg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { try { must(await sb.from('open_slots').delete().eq('id', b.dataset.del)); toast('Removed'); route(); } catch(e) { toast(friendly(e), true); } });
+  document.getElementById('ns').onclick = () => { const me = S.staffMap[S.profile.id] || {};
+    modal({ title:'Add an open spot', body:`${isMgr()?sel('instructor_id','Instructor', S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)).map(p=>[p.id,p.full_name]), isInstr()?S.profile.id:''):''}
+      <div class="fr3">${inp('date','Date', addDays(localDate(),1), 'date','required')}${inp('start','From', '15:00', 'time','required step="900"')}${inp('end','Until', '17:00', 'time','required step="900"')}</div>
+      ${inp('area','Area (where you\'ll be)', me.area||'', 'text','placeholder="Exeter / Hampton"')}${inp('note','Note for students (optional)', '', 'text','placeholder="Can pick up from school"')}`,
+      submit:'Post open spot', onSubmit: async (d) => { const a = toISO(d.date, d.start), b = toISO(d.date, d.end); if (b <= a) throw new Error('End time must be after start.');
+        must(await sb.from('open_slots').insert({ instructor_id: d.instructor_id || S.profile.id, starts_at:a, ends_at:b, area:d.area||null, note:d.note||null })); toast('Posted — students can ask for it now'); route(); } }); };
+};
+
+/* ---------- text messages (outbox) ---------- */
+PAGES.texts = async () => {
+  const pg = shell('Text messages');
+  const rows = must(await sb.from('outbox').select('*').eq('channel','sms').order('created_at', { ascending:false }).limit(150));
+  const live = S.settings.texts_live === true;
+  const K = { booked:'Drive booked', remind48:'48-hour reminder', remind24:'24-hour reminder', invite:'Login invite' };
+  const stc = { queued:'blue', sent:'green', failed:'red', skipped:'' };
+  pg.innerHTML = `<div class="note ${live?'':'warn'}"><div><b>Texting is ${live?'ON':'OFF'}</b><div class="small">${live ? 'Texts go out instantly through the school\'s GHL number the moment a drive is booked or a reminder is due.' : 'Texts are created and queued (you can read them below) but nothing is sent until GHL is connected and Admin turns texting on.'}</div></div>${isAdmin()?`<button class="btn sm ${live?'':'p'}" id="tl">${live?'Turn off':'Turn on'}</button>`:''}</div>
+    <div class="card mb"><div class="bd"><div class="row"><b>Sending number</b><span class="sp"></span>${isAdmin()?`<input class="i" id="fromn" style="max-width:220px" placeholder="Default number" value="${esc(S.settings.sms_from_number||'')}"><button class="btn sm" id="savef">Save</button>`:`<span>${esc(S.settings.sms_from_number||'GHL default number')}</span>`}</div><div class="small muted mt">Must be a number in the school's GHL account that is attached to the approved A2P campaign. Leave empty to use the account's default number. Only families marked "agreed to drive texts" get texts.</div></div></div>
+    <div class="card mb"><div class="bd small"><b>When texts go out</b><div class="tl3"><div><b>When a drive is booked</b><span>Student</span></div><div><b>48 hours before</b><span>Student · can request a change or cancel in the app</span></div><div><b>24 hours before</b><span>Student · includes a one-tap forfeit link ($${S.settings.forfeit_fee??130} fee)</span></div><div><b>Forfeit, pay link, receipt</b><span>Whoever pays (parent, or the student for adults and private drives)</span></div></div></div></div>
+    <div class="card"><div class="bd np tw">${rows.length ? `<table class="t stack tbl"><thead><tr><th>Created</th><th>Type</th><th>To</th><th>Message</th><th>Status</th></tr></thead><tbody>${rows.map(r => `<tr><td class="c-time"><b>${fmtDs(r.created_at)}</b><div class="sub">${fmtT(r.created_at)}</div></td><td>${esc(K[r.kind]||r.kind||'')}</td><td>${esc(r.to_address)}</td><td class="c-msg">${esc(r.body)}</td><td><span class="st ${stc[r.status]||''}">${esc(r.status)}</span>${r.error?`<div class="sub red">${esc(r.error)}</div>`:''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No texts yet.</div>'}</div></div>`;
+  const sf = pg.querySelector('#savef'); if (sf) sf.onclick = async () => { const v = pg.querySelector('#fromn').value.trim(); const d = v.replace(/\D/g,'');
+    if (v && !(d.length === 10 || (d.length === 11 && d[0] === '1'))) return toast('Enter a 10-digit US number', true);
+    const val = v ? '+1' + d.slice(-10) : null;
+    try { must(await sb.from('settings').upsert({ key:'sms_from_number', value: val, updated_at:new Date().toISOString() })); S.settings.sms_from_number = val; toast('Sending number saved'); route(); } catch (e) { toast(friendly(e), true); } };
+  const tl = pg.querySelector('#tl'); if (tl) tl.onclick = async () => {
+    if (!live && !confirm('Turn texting ON? Real texts will go to students and parents (GHL charges per message). Make sure GHL is connected first.')) return;
+    try { must(await sb.from('settings').upsert({ key:'texts_live', value: !live, updated_at:new Date().toISOString() })); S.settings.texts_live = !live; route(); } catch (e) { toast(friendly(e), true); } };
+};
+
+
+/* ======================= DOCUMENTS ======================= */
+const REQ_DOCS = () => { const v = S.settings.required_documents; return Array.isArray(v) && v.length ? v : [{key:'birth_cert',label:'Birth certificate / proof of age'},{key:'policy',label:'Signed school policies'},{key:'contract',label:'School contract'},{key:'family_10h',label:'10 hours with family form'},{key:'consent',label:'Parent / guardian consent form'}]; };
+const DOC_FLAG = { birth_cert:'birth_cert', policy:'policy', contract:'contract_signed', family_10h:'family_10h' };
+const DEFAULT_PROGRAMS = [{key:'weeknight',name:'Weeknight',price:945},{key:'weekend',name:'Weekend',price:995},{key:'sunday',name:'Sunday Night',price:1045},{key:'summer',name:'Summer',price:945},{key:'accelerated',name:'Accelerated',price:1145}];
+const PROGRAMS = () => (Array.isArray(S.settings.programs) && S.settings.programs.length ? S.settings.programs : DEFAULT_PROGRAMS);
+const progName = (k) => (PROGRAMS().find(p => p.key === k) || {}).name || (k ? k[0].toUpperCase() + k.slice(1) : '');
+const SCHOOL = () => ({ name: SN(), phone: SP() });
+async function shrinkImage(file, max = 1800, q = 0.82) {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file;
+  try { const bmp = await createImageBitmap(file); const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); return blob ? new File([blob], (file.name||'photo').replace(/\.\w+$/,'') + '.jpg', { type:'image/jpeg' }) : file;
+  } catch (e) { return file; }
+}
+async function putFile(bucket, folder, file) {
+  const f = await shrinkImage(file); const ext = (f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
+  const { error } = await sb.storage.from(bucket).upload(path, f, { contentType: f.type || 'application/octet-stream', upsert: false });
+  if (error) throw error; return { path, mime: f.type };
+}
+async function fileUrl(bucket, path) { const { data, error } = await sb.storage.from(bucket).createSignedUrl(path, 600); if (error) throw error; return data.signedUrl; }
+const docBar = (have, need) => { const p = need ? Math.round(have / need * 100) : 100;
+  return `<div class="dbar ${p>=100?'full':p>=50?'mid':'low'}"><i style="width:${p}%"></i></div><div class="sub">${have} of ${need} documents${p>=100?' · complete':''}</div>`; };
+
+PAGES.documents = async (tab = 'students', sub) => {
+  if (!['students','classroom','state','green'].includes(tab)) tab = 'students';
+  const pg = shell('Documents');
+  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['state','State forms'],['green','Green cards']];
+  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}</a>`).join('')}</div><div id="dc"></div>`;
+  const dc = pg.querySelector('#dc');
+  await loadOutline();
+  // classes this user can pick
+  let cq = sb.from('classes').select('id,code,start_date,end_date,status,instructor_id,instructor_ids,location_id,meets,locations(name,address)').order('start_date', { ascending:false });
+  let classes = must(await cq);
+  if (isInstr()) { const mine = (c) => c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id); classes = classes.filter(mine).concat(classes.filter(c => !mine(c))); }   // own classes first, others still reachable
+  const today0 = localDate();
+  const pickId = (sub && classes.find(c => c.id === sub)) ? sub
+    : (classes.find(c => c.start_date <= today0 && (!c.end_date || c.end_date >= today0) && c.status !== 'completed')   // running now
+      || classes.find(c => c.start_date <= today0) || classes[0] || {}).id;
+  const classSel = (allowAll) => `<select class="i" id="csel" style="max-width:360px">${allowAll?`<option value="all" ${sub==='all'?'selected':''}>All classes</option>`:''}${classes.map(c => `<option value="${c.id}" ${c.id===pickId && sub!=='all'?'selected':''}>${esc(c.code)} · ${esc(c.locations?.name||'')} · starts ${fmtDs(c.start_date)}</option>`).join('')}</select>`;
+  const bindSel = () => { const s = dc.querySelector('#csel'); if (s) s.onchange = () => location.hash = `#/documents/${tab}/${s.value}`; };
+
+  /* ---- student documents ---- */
+  if (tab === 'students') {
+    const all = sub === 'all' && isMgr();
+    let q = sb.from('students').select('id,first_name,last_name,city,class_id,kind,status,birth_cert,policy_signed_at,contract_signed,family_10h').eq('kind','driver_ed').in('status',['enrolled','incomplete','completed']).order('last_name');
+    if (!all && pickId) q = q.eq('class_id', pickId);
+    const studs = classes.length || isMgr() ? must(await q) : [];
+    const docs = studs.length ? must(await sb.from('student_documents').select('student_id,doc_key').in('student_id', studs.map(s => s.id))) : [];
+    const req = REQ_DOCS(); const need = req.length;
+    const haveOf = (sid) => new Set(docs.filter(d => d.student_id === sid && req.some(r => r.key === d.doc_key)).map(d => d.doc_key)).size;
+    const done = studs.filter(s => haveOf(s.id) >= need).length;
+    dc.innerHTML = `<div class="row mb">${classSel(isMgr())}<input class="i" id="q" placeholder="Search student…" style="max-width:240px"><span class="sp"></span><span class="small muted">${done} of ${studs.length} complete</span></div>
+      <div class="note"><div><b>First night of class:</b> tap a student, then <b>📷 Take photo</b> for each document they hand you. It's saved to that student automatically.</div></div>
+      <div class="card"><div class="bd np tw">${studs.length ? `<table class="t stack tbl"><thead><tr><th>Student</th><th>Documents</th><th>Missing</th><th></th></tr></thead><tbody>${studs.map(s => { const have = haveOf(s.id);
+        const miss = req.filter(r => !docs.some(d => d.student_id === s.id && d.doc_key === r.key)).map(r => r.label);
+        return `<tr data-name="${esc((s.first_name+' '+s.last_name).toLowerCase())}" class="${have>=need?'ac-green':have?'ac-amber':'ac-red'}"><td class="c-who"><a class="b" href="#/student/${s.id}">${esc(s.last_name)}, ${esc(s.first_name)}</a><div class="sub">${townTag(s.city)||'&nbsp;'}</div></td>
+          <td class="c-bar" style="min-width:200px">${docBar(have, need)}</td><td class="c-msg small">${miss.length ? esc(miss.join(', ')) : '<span class="st green">All in</span>'}</td>
+          <td class="c-act"><button class="btn sm p" data-sd="${s.id}">${ic('camera')} Documents</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students in this class.</div>'}</div></div>`;
+    bindSel();
+    dc.querySelector('#q').oninput = (e) => { const v = e.target.value.toLowerCase(); dc.querySelectorAll('tbody tr').forEach(r => r.style.display = !v || r.dataset.name.includes(v) ? '' : 'none'); };
+    dc.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => studentDocs(studs.find(s => s.id === b.dataset.sd), () => route()));
+    return;
+  }
+
+  /* ---- classroom documents ---- */
+  if (tab === 'classroom') {
+    const c = classes.find(x => x.id === pickId);
+    const showArch = location.hash.includes('arch=1');
+    const allDocs = c ? must(await sb.from('class_documents').select('*').eq('class_id', c.id).order('uploaded_at', { ascending:false })) : [];
+    const docs = allDocs.filter(d => showArch ? d.archived_at : !d.archived_at); const nArch = allDocs.filter(d => d.archived_at).length;
+    const canUp = c && (isMgr() || c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id));
+    dc.innerHTML = `<div class="row mb">${classSel(false)}<span class="sp"></span>${canUp?`<button class="btn p" id="up">${ic('plus')}Upload document</button>`:''}</div>
+      <div class="card"><div class="bd np tw">${docs.length ? `<table class="t stack tbl"><thead><tr><th>Document</th><th>Uploaded</th><th>Students can see it</th><th></th></tr></thead><tbody>${docs.map(d => `<tr class="${d.shared_with_students?'ac-blue':'ac-grey'}">
+        <td class="c-who"><b>${esc(d.title)}</b><div class="sub">${esc((d.mime||'').split('/').pop()||'file')}</div></td>
+        <td class="c-time"><b>${fmtDs(d.uploaded_at)}</b><div class="sub">${esc(staffName(d.uploaded_by))}</div></td>
+        <td><label class="chk" style="margin:0"><input type="checkbox" data-sh="${d.id}" ${d.shared_with_students?'checked':''} ${isMgr()||d.uploaded_by===S.profile.id?'':'disabled'}> ${d.shared_with_students?'Shared':'Staff only'}</label></td>
+        <td class="c-act"><button class="btn sm" data-op="${esc(d.file_path)}">Open</button>${isMgr()||d.uploaded_by===S.profile.id?`<button class="btn sm g" data-del="${d.id}">${d.archived_at?'Restore':'Archive'}</button>`:''}</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${showArch ? 'No archived documents.' : c ? 'No documents for this class yet.' : 'You are not assigned to a class yet.'}</div>`}</div></div>
+      <div class="row small muted mt"><span>Documents are kept for 5 years (NH Saf-C 3114.05). Archived ones are hidden, not deleted.</span><span class="sp"></span>${nArch||showArch?`<a href="#/documents/classroom/${c?.id||''}${showArch?'':'?arch=1'}">${showArch?'Back to current documents':`Show archived (${nArch})`}</a>`:''}</div>`;
+    bindSel();
+    dc.querySelectorAll('[data-op]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('class-docs', b.dataset.op), '_blank'); } catch (e) { toast(friendly(e), true); } });
+    dc.querySelectorAll('[data-sh]').forEach(i => i.onchange = async () => { try { must(await sb.from('class_documents').update({ shared_with_students: i.checked }).eq('id', i.dataset.sh)); toast(i.checked ? 'Students in this class can now see it' : 'Now staff only'); route(); } catch (e) { toast(friendly(e), true); } });
+    dc.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { const d = docs.find(x => x.id === b.dataset.del);
+      try { must(await sb.from('class_documents').update({ archived_at: d.archived_at ? null : new Date().toISOString(), shared_with_students: d.archived_at ? d.shared_with_students : false }).eq('id', d.id)); toast(d.archived_at ? 'Restored' : 'Archived — hidden but kept for 5 years'); route(); } catch (e) { toast(friendly(e), true); } });
+    const up = dc.querySelector('#up'); if (up) up.onclick = () => modal({ title:`Upload to ${c.code}`, submit:'Upload',
+      body:`${inp('title','Title','', 'text','required placeholder="Chapter 5 worksheet"')}<label class="f"><span>File (PDF, photo, Word…)</span><input class="i" type="file" name="file" required></label>${chk('share','Let students in this class see it (shows on their home page)', false)}`,
+      onSubmit: async (d, f) => { const file = f.querySelector('[name=file]').files[0]; if (!file) throw new Error('Choose a file.');
+        const r = await putFile('class-docs', c.id, file);
+        must(await sb.from('class_documents').insert({ class_id:c.id, title:d.title, file_path:r.path, mime:r.mime, shared_with_students:!!d.share, uploaded_by:S.profile.id })); toast('Uploaded'); route(); } });
+    return;
+  }
+
+  /* ---- state forms ---- */
+  if (tab === 'state') {
+    const c = classes.find(x => x.id === pickId);
+    const [sess, studs] = c ? await Promise.all([ sb.from('class_sessions').select('date,start_time,end_time,class_no').eq('class_id', c.id).order('date').then(must),
+      sb.from('students').select('first_name,last_name,dob').eq('class_id', c.id).in('status',['enrolled','incomplete','completed']).order('last_name').then(must) ]) : [[],[]];
+    const third = sess[2];
+    const qp = new URLSearchParams(location.hash.split('?')[1]||''); const month = qp.get('m') || localDate().slice(0,7);
+    let c111 = qp.get('c') || '';
+    dc.innerHTML = `<div class="grid g2">
+      <div class="card"><div class="hd"><h3>DSMV 99 — Driver Education Enrollee Report</h3></div><div class="bd">
+        <div class="mb">${classSel(false)}</div>
+        <p class="small">Typed and submitted to the DMV <b>before the 3rd class meeting</b> (Saf-C 3110.18).${third?` 3rd meeting: <b>${fmtDs(third.date)}</b>.`:''} ${studs.length} students.</p>
+        <p>${!c ? '' : c.dsmv99_sent_at ? `<span class="st green">Sent ${fmtD(c.dsmv99_sent_at)}</span>` : (third && daysUntil(third.date) <= 3 ? '<span class="st red">Due now</span>' : '<span class="st amber">Not sent yet</span>')}</p>
+        <div class="row"><button class="btn p" id="p99" ${c?'':'disabled'}>Print DSMV 99</button>${c && !c.dsmv99_sent_at ? '<button class="btn" id="m99">Mark as sent</button>':''}</div></div></div>
+      <div class="card"><div class="hd"><h3>DSMV 111 — Driving School Monthly Report</h3></div><div class="bd">
+        <p class="small">Every student in the chosen class who <b>completed</b> (green card issued) during the month, with DOB, address, phone, driving hours and certificate number. Follows the DMV form exactly (DSMV 111 Rev 3/22).</p>
+        <label class="f"><span>Month</span><input class="i" type="month" id="mon" value="${month}" style="max-width:220px"></label>
+        <label class="f"><span>Class</span><select class="i" id="c111" style="max-width:420px"></select></label>
+        <div class="row"><button class="btn p" id="p111">Print DSMV 111</button></div>
+        <div class="small mt muted" id="withc"></div></div></div></div>
+      <div class="small muted mt">Printouts follow the layout of the DMV's forms. Compare with your paper copy the first time. If anything differs, send me a photo of the form and I'll match it exactly.</div>`;
+    bindSel();
+    const m99 = dc.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.from('classes').update({ dsmv99_sent_at:new Date().toISOString() }).eq('id', c.id)); toast('Marked as sent'); route(); };
+    dc.querySelector('#p99').onclick = () => {
+      const eds = [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
+      const t = sess[0] ? `${fmtTime(sess[0].start_time)} – ${fmtTime(sess[0].end_time)}` : '';
+      const rows = studs.map(s => `${s.last_name}, ${s.first_name}`);
+      const pad = Math.max(30, rows.length);
+      printDoc(`DSMV 99 — ${c.code}`, `${stateHead('DRIVER EDUCATION ENROLLEE REPORT')}
+        <table class="ff"><tr><td colspan="2"><span>Approved Driving School Name:</span> ${esc(SCHOOL().name)}</td></tr>
+          <tr><td><span>Classroom Location:</span> ${esc(c.locations?.name||'')}</td><td><span>Classroom Address:</span> ${esc(c.locations?.address||'')}</td></tr>
+          <tr><td colspan="2"><span>Name of Driver Educator(s):</span> ${esc(eds)}</td></tr>
+          <tr><td><span>Course Started:</span> ${sess[0]?fmtD(sess[0].date):fmtD(c.start_date)}</td><td><span>Course Completed:</span> ${sess.length?fmtD(sess[sess.length-1].date):(c.end_date?fmtD(c.end_date):'')}</td></tr>
+          <tr><td><span>Classroom Times:</span> ${esc(t)}</td><td><span>Class Dates:</span> ${esc(sess.map(x => new Date(x.date+'T12:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric'})).join(', '))}</td></tr></table>
+        <table class="grid"><thead><tr><th style="width:36px">#</th><th>NAME OF STUDENT</th></tr></thead><tbody>${[...Array(pad)].map((_,i) => `<tr><td>${i+1}</td><td>${esc(rows[i]||'')}</td></tr>`).join('')}</tbody></table>
+        <p class="cert">I certify that the above listed persons are presently enrolled in the Driver Education Course in the above named school.</p>
+        <div class="sig"><div>Signature of Driver Educator / School Official</div><div>Date</div></div><div class="foot">DSMV 99</div>`);
+    };
+    const sel111 = dc.querySelector('#c111');
+    const keepUrl = () => history.replaceState(null,'',`#/documents/state/${pickId||''}?m=${dc.querySelector('#mon').value}${c111?`&c=${c111}`:''}`);
+    const showWith = async () => { const m = dc.querySelector('#mon').value; const a = m + '-01'; const b = addDays(m + '-28', 5).slice(0,7) + '-01';
+      const gc = must(await sb.from('green_cards').select('student_id, students(class_id)').eq('status','issued').gte('issued_at', toISO(a,'00:00')).lt('issued_at', toISO(b,'00:00')));
+      const cnt = {}; gc.forEach(g => { const k = g.students?.class_id; if (k) cnt[k] = (cnt[k]||0) + 1; });
+      // classes with completions this month first, then the rest
+      const ord = classes.slice().sort((x,y) => (cnt[y.id]||0) - (cnt[x.id]||0));
+      if (!c111 || !classes.some(x => x.id === c111)) c111 = ord.find(x => cnt[x.id])?.id || pickId || classes[0]?.id || '';
+      sel111.innerHTML = ord.map(x => `<option value="${x.id}" ${x.id===c111?'selected':''}>${esc(x.code)} · ${esc(x.locations?.name||'')} — ${cnt[x.id] ? `${cnt[x.id]} completed` : 'none completed'}</option>`).join('');
+      dc.querySelector('#p111').disabled = !c111;
+      const n = Object.values(cnt).reduce((t,v) => t+v, 0);
+      dc.querySelector('#withc').textContent = n ? `${n} green card${n>1?'s':''} issued this month across ${Object.keys(cnt).length} class${Object.keys(cnt).length>1?'es':''}.` : 'No green cards issued this month yet.';
+      keepUrl(); };
+    showWith();
+    dc.querySelector('#mon').onchange = () => { c111 = ''; showWith(); };
+    sel111.onchange = () => { c111 = sel111.value; keepUrl(); };
+    dc.querySelector('#p111').onclick = async () => {
+      const c = classes.find(x => x.id === sel111.value); if (!c) return;
+      const sess = must(await sb.from('class_sessions').select('date,start_time,end_time,class_no').eq('class_id', c.id).order('date'));
+      const m = dc.querySelector('#mon').value; const a = m + '-01'; const b = addDays(m + '-28', 5).slice(0,7) + '-01';
+      const ids = (await sb.from('students').select('id').eq('class_id', c.id)).data?.map(x => x.id) || [];
+      const gc = ids.length ? must(await sb.from('green_cards').select('cert_no,btw_hours,issued_at,completed_on,students(first_name,last_name,dob,address,city,phone)').eq('status','issued').in('student_id', ids).gte('issued_at', toISO(a,'00:00')).lt('issued_at', toISO(b,'00:00'))) : [];
+      gc.sort((x,y) => (x.students.last_name+x.students.first_name).localeCompare(y.students.last_name+y.students.first_name));
+      if (!gc.length) { const lbl = new Date(+m.slice(0,4), +m.slice(5,7)-1, 1).toLocaleDateString('en-US', { month:'long', year:'numeric' });
+        if (!confirm(`No students in ${c.code} completed (green card issued) in ${lbl}.\n\nThis report only lists students who finished that month. Print a blank form anyway?`)) return; }
+      print111({ c, sess, month: m, rows: gc });
+    };
+    return;
+  }
+
+  /* ---- green cards ---- */
+  if (tab === 'green') {
+    const c = classes.find(x => x.id === pickId);
+    const studs = c ? must(await sb.from('students').select('id,first_name,middle_name,last_name,dob,address,city,state,zip,status,class_id').eq('class_id', c.id).order('last_name')) : [];
+    const [cards, prog, sess] = await Promise.all([ studs.length ? sb.from('green_cards').select('*').in('student_id', studs.map(s => s.id)).order('issued_at').then(must) : [], progressMap(),
+      c ? sb.from('class_sessions').select('date').eq('class_id', c.id).order('date').then(must) : [] ]);
+    const off = S.settings.green_card_offset || { x:0, y:0 };
+    const ready = (s) => { const p = prog[s.id] || {}; return (p.classroom_min||0) >= 1800 && (p.btw_min||0) >= 600 && (p.obs_min||0) >= 360 && !(p.essays_missing > 0); };
+    const started = sess[0]?.date || c?.start_date, ended = sess.length ? sess[sess.length-1].date : c?.end_date;
+    const missing = (s) => [!s.dob && 'date of birth', !s.address && 'address', !s.city && 'town', !s.zip && 'zip'].filter(Boolean);
+    const liveOf = (s) => cards.find(g => g.student_id === s.id && g.status === 'issued');
+    const canPrint = (s) => !liveOf(s) && (ready(s) || isAdmin());
+    dc.innerHTML = `<div class="row mb">${classSel(false)}<span class="sp"></span><button class="btn sm" id="align">Print alignment</button></div>
+      <div class="note"><div><b>Green card = DMV form DSMV 210 (Certificate of Completion).</b><div class="small">Load the state's green cards in the printer, tick the students and print. Then type the number from the bottom-left corner of each card (like G4823010). The instructor signs and hand-writes the issue date. A misprinted card is <b>voided</b> — its number stays on record (Saf-C 3110.08(b)).</div></div></div>
+      ${studs.length ? `<div class="row mb"><label class="chk"><input type="checkbox" id="all"> Select all ready</label><span class="sp"></span><button class="btn p" id="prs" disabled>Print green cards</button></div>` : ''}
+      <div class="card"><div class="bd np tw">${studs.length ? `<table class="t stack tbl"><thead><tr><th style="width:36px"></th><th>Student</th><th>Hours (class / drive / observe)</th><th>Status</th><th>Green card #</th><th></th></tr></thead><tbody>${studs.map(s => { const p = prog[s.id] || {};
+        const mine = cards.filter(g => g.student_id === s.id); const live = liveOf(s); const voided = mine.filter(g => g.status === 'voided'); const ok = ready(s); const miss = missing(s);
+        return `<tr class="${live?'ac-green':ok?'ac-blue':'ac-grey'}"><td>${canPrint(s) ? `<input type="checkbox" data-pick="${s.id}" ${ok?'data-ready="1"':''} aria-label="Select ${esc(s.first_name)}">` : ''}</td>
+          <td class="c-who"><a class="b" href="#/student/${s.id}">${esc(s.last_name)}, ${esc(s.first_name)}${s.middle_name?' '+esc(s.middle_name):''}</a><div class="sub">${miss.length?`<span class="red">Missing ${miss.join(', ')}</span>`:'DOB '+fmtDs(s.dob)}</div></td>
+          <td>${hrs(p.classroom_min)} / ${hrs(p.btw_min)} / ${hrs(p.obs_min)}${p.essays_missing?`<div class="sub red">${p.essays_missing} essay(s) missing</div>`:''}</td>
+          <td>${live ? `<span class="st green">Issued ${fmtDs(live.issued_at)}</span>` : ok ? '<span class="st blue">Ready</span>' : '<span class="st">Not yet</span>'}</td>
+          <td>${live ? `<b>${esc(live.cert_no)}</b>` : '<span class="muted">—</span>'}${voided.length?`<div class="sub">Voided: ${voided.map(v => esc(v.cert_no)).join(', ')}</div>`:''}</td>
+          <td class="c-act">${live ? `<button class="btn sm g" data-vo="${live.id}">Void &amp; reprint</button>` : canPrint(s) ? `<button class="btn sm ${ok?'p':''}" data-one="${s.id}">${ok?'Print':'Print anyway'}</button>` : ''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students in this class.</div>'}</div></div>`;
+    bindSel();
+    const picks = () => [...dc.querySelectorAll('[data-pick]:checked')].map(x => studs.find(s => s.id === x.dataset.pick));
+    const upd = () => { const n = picks().length; const b = dc.querySelector('#prs'); if (b) { b.disabled = !n; b.textContent = n ? `Print ${n} green card${n>1?'s':''}` : 'Print green cards'; } };
+    dc.querySelectorAll('[data-pick]').forEach(x => x.onchange = upd);
+    const all = dc.querySelector('#all'); if (all) all.onchange = () => { dc.querySelectorAll('[data-pick][data-ready]').forEach(x => x.checked = all.checked); upd(); };
+    const go = (list) => {
+      if (!list.length) return;
+      const bad = list.filter(s => missing(s).length); if (bad.length) return toast(`Fill in ${bad.map(s => `${s.first_name} (${missing(s).join(', ')})`).join('; ')} before printing.`, true);
+      const short = list.filter(s => !ready(s));
+      if (short.length && !confirm(`${short.map(s => s.first_name).join(', ')} ${short.length>1?'are':'is'} below the state minimum hours (30 / 10 / 6) in the app. Print anyway?`)) return;
+      if (!printGreen({ list, school: SCHOOL().name, started, ended, off })) return;
+      recordGreen({ list, prog, onDone: route });
+    };
+    dc.querySelectorAll('[data-one]').forEach(b => b.onclick = () => go([studs.find(s => s.id === b.dataset.one)]));
+    const prs = dc.querySelector('#prs'); if (prs) prs.onclick = () => go(picks());
+    dc.querySelectorAll('[data-vo]').forEach(b => b.onclick = () => { const g = cards.find(x => x.id === b.dataset.vo); const s = studs.find(x => x.id === g.student_id);
+      modal({ title:`Void green card ${g.cert_no}?`, danger:true, submit:'Void and reprint', body:`<p class="small">The number stays on record as voided. Then load a new green card and the app will print ${esc(s.first_name)}'s details again.</p>${inp('reason','Reason','', 'text','required placeholder="Name misspelled"')}`,
+        onSubmit: async (d) => { must(await sb.from('green_cards').update({ status:'voided', void_reason:d.reason, voided_at:new Date().toISOString() }).eq('id', g.id));
+          await sb.from('students').update({ status:'enrolled', completed_at:null }).eq('id', s.id); toast('Voided — load a new green card');
+          setTimeout(() => { if (printGreen({ list:[s], school: SCHOOL().name, started, ended, off })) recordGreen({ list:[s], prog, onDone: route }); else route(); }, 300); } }); });
+    dc.querySelector('#align').onclick = () => modal({ title:'Green card print alignment', submit:'Save',
+      body:`<p class="small">Print a test on plain paper, hold it over a blank green card against a window, and nudge the text until it sits on the lines. Values are in millimetres (+ moves right / down).</p><div class="fr">${inp('x','Move right (mm)', off.x||0, 'number','step="0.5"')}${inp('y','Move down (mm)', off.y||0, 'number','step="0.5"')}</div><button type="button" class="btn" id="tp">Print test on plain paper</button>`,
+      onOpen: (f) => f.querySelector('#tp').onclick = () => printGreen({ test:true, school: SCHOOL().name, off:{ x:Number(f.querySelector('[name=x]').value)||0, y:Number(f.querySelector('[name=y]').value)||0 } }),
+      onSubmit: async (d) => { const v = { x:Number(d.x)||0, y:Number(d.y)||0 }; must(await sb.from('settings').upsert({ key:'green_card_offset', value:v, updated_at:new Date().toISOString() })); S.settings.green_card_offset = v; toast('Alignment saved'); } });
+  }
+};
+
+async function studentDocs(s, onDone) {
+  const req = REQ_DOCS();
+  const load = async () => must(await sb.from('student_documents').select('*').eq('student_id', s.id).order('uploaded_at'));
+  let docs = await load();
+  const m = modal({ title:`${s.first_name} ${s.last_name} — documents`, wide:true, submit:'Done', body:'<div id="sdb"></div>', onSubmit: () => { onDone && onDone(); } });
+  const box = m.form.querySelector('#sdb');
+  const draw = async () => {
+    const have = new Set(docs.filter(d => req.some(r => r.key === d.doc_key)).map(d => d.doc_key)).size;
+    const urls = {}; await Promise.all(docs.filter(d => (d.mime||'').startsWith('image/')).map(async d => { try { urls[d.id] = await fileUrl('student-docs', d.file_path); } catch (e) {} }));
+    const row = (key, label) => { const mine = docs.filter(d => d.doc_key === key);
+      return `<div class="drow ${mine.length?'ok':''}"><div class="dl"><b>${mine.length?'✓':'○'}</b><div><div class="dn">${esc(label)}</div><div class="thumbs">${mine.map(d => urls[d.id] ? `<img src="${urls[d.id]}" data-v="${d.id}" alt="">` : `<button type="button" class="btn sm" data-v="${d.id}">${ic('file')} ${esc((d.mime||'file').split('/').pop())}</button>`).join('')}</div></div></div>
+        <div class="da"><label class="btn ${mine.length?'':'p'}">${ic('camera')} ${mine.length?'Add page':'Take photo'}<input type="file" accept="image/*" capture="environment" data-up="${key}" hidden></label><label class="btn g">Upload file<input type="file" accept="image/*,application/pdf" data-up="${key}" multiple hidden></label></div></div>`; };
+    box.innerHTML = `<div class="mb">${docBar(have, req.length)}</div>${req.map(r => row(r.key, r.label)).join('')}${row('other', 'Other documents')}<div class="small muted mt">Photos are saved straight to ${esc(s.first_name)}'s file. Only staff can see them. Kept for 5 years (NH Saf-C 3114.05) — they can't be deleted.</div>`;
+    box.querySelectorAll('[data-up]').forEach(inp => inp.onchange = async () => { const files = [...inp.files]; if (!files.length) return; const key = inp.dataset.up; const lab = inp.closest('label'); lab.classList.add('busy');
+      try { for (const f of files) { const r = await putFile('student-docs', s.id, f);
+          must(await sb.from('student_documents').insert({ student_id:s.id, doc_key:key, label:(req.find(x => x.key === key)||{}).label || 'Other', file_path:r.path, mime:r.mime, uploaded_by:S.profile.id })); }
+        if (DOC_FLAG[key]) { try { await sb.rpc('set_student_check', { p_student:s.id, p_field:DOC_FLAG[key], p_value:true }); } catch (e) {} }
+        toast('Saved to ' + s.first_name + '\'s documents'); docs = await load(); draw();
+      } catch (e) { toast(friendly(e), true); lab.classList.remove('busy'); } });
+    box.querySelectorAll('[data-v]').forEach(el => el.onclick = async () => { const d = docs.find(x => x.id === el.dataset.v); try { window.open(urls[d.id] || await fileUrl('student-docs', d.file_path), '_blank'); } catch (e) { toast(friendly(e), true); } });
+  };
+  draw();
+}
+
+
+// DSMV 111 (Rev 3/22) — laid out to match the DMV form: 11 rows on page 1, 22 rows on each continuation page.
+function print111({ c, sess, month, rows }) {
+  const [yy, mm] = month.split('-'); const monthName = new Date(+yy, +mm-1, 1).toLocaleDateString('en-US', { month:'long' });
+  const eds = [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
+  const d = (x) => x ? new Date(x + 'T12:00').toLocaleDateString('en-US', { month:'2-digit', day:'2-digit', year:'2-digit' }) : '';
+  const started = sess[0] ? d(sess[0].date) : d(c.start_date), finished = sess.length ? d(sess[sess.length-1].date) : d(c.end_date);
+  const certCells = (no) => { const n = String(no||''); const m2 = n.match(/^(\S+?)[\s-]+(.+)$/); return m2 ? `<td class="c1">${esc(m2[1])}</td><td class="c2">${esc(m2[2])}</td>` : `<td class="c1"></td><td class="c2">${esc(n)}</td>`; };
+  const row = (g) => g ? `<tr><td class="nm">${esc(g.students.last_name)}, ${esc(g.students.first_name)}</td><td class="dob">${d(g.students.dob)}</td><td class="ad">${esc([g.students.address, g.students.city].filter(Boolean).join(', '))}</td><td class="ph">${esc(g.students.phone||'')}</td><td class="hr">${g.btw_hours ?? ''}</td>${certCells(g.cert_no)}</tr>`
+                       : `<tr><td></td><td></td><td></td><td></td><td></td><td class="c1"></td><td></td></tr>`;
+  const head = (first) => `<tr class="th"><th class="nm">${first ? 'STUDENT NAME<br><small>(Last, First MI)&nbsp; (alphabetical)</small>' : 'Student Name<br><small>(Last, First MI)</small>'}</th><th class="dob">DOB</th><th class="ad">ADDRESS<br><small>(Street, City, State &amp; Zip)</small></th><th class="ph">TELEPHONE<br>NUMBER</th><th class="hr">DRIVING<br>HOURS</th><th colspan="2" class="cn">CERTIFICATE<br>NUMBER</th></tr>`;
+  const p1 = rows.slice(0, 11), rest = rows.slice(11), pages = [];
+  for (let i = 0; i < rest.length; i += 22) pages.push(rest.slice(i, i + 22));
+  const fill = (arr, n) => arr.concat(Array(Math.max(0, n - arr.length)).fill(null));
+  const seal = new URL('nh-seal.png', location.href).href, dmv = new URL('nh-dmv.png', location.href).href;
+  const foot = `<div class="ft"><span>TDD Access: Relay NH 1-800-735-2964</span><span>DSMV 111 (Rev 3/22)</span></div>`;
+  const line = (label, val) => `<div class="fl"><span class="lb">${label}</span><span class="ln">${esc(val||'')}</span></div>`;
+  const html = `<div class="pg">
+      <div class="hdr"><div class="lg"><img src="${seal}" alt=""><div>Robert L. Quinn<br>Commissioner of Safety</div></div>
+        <div class="ctr"><div class="st">State of New Hampshire</div><div>Department of Safety</div><div>Division of Motor Vehicles</div><div>Driver Education Section</div><div>23 Hazen Drive, Concord, NH&nbsp; 03305</div></div>
+        <div class="lg"><img src="${dmv}" alt=""><div>John C. Marasco<br>Director of Motor Vehicles</div></div></div>
+      <div class="ttl">DRIVING SCHOOL MONTHLY REPORT</div>
+      <div class="flds">${line('Approved School Name:', SCHOOL().name)}${line('Name of Driver Educator(s):', eds)}${line('Classroom Location:', c.locations?.name)}${line('Classroom Address:', c.locations?.address)}${line('Course Started:', started)}${line('Course Completed:', finished)}</div>
+      <table class="t1">${head(true)}${fill(p1, 11).map(row).join('')}</table>
+      <p class="cert">I certify that the above-listed persons COMPLETED the Driver Education Course in the above-named school during the</p>
+      <p class="cert">month of: <span class="u w1">${esc(monthName)}</span>, year<span class="u w2">${esc(yy)}</span>.</p>
+      <p class="cert sg">Signature of Person in Charge:<span class="u w3"></span>Date:<span class="u w4"></span></p>
+      <p class="pen">Signed under penalty of unsworn falsification pursuant to RSA 641:3</p>${foot}</div>
+    ${pages.map(pgRows => `<div class="pg p2"><table class="t2">${head(false)}${fill(pgRows, 22).map(row).join('')}</table>${foot}</div>`).join('')}`;
+  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print', true);
+  w.document.write(`<!doctype html><html><head><title>DSMV 111 — ${esc(c.code)} — ${esc(monthName)} ${yy}</title><style>
+    @page{size:letter portrait;margin:0} *{box-sizing:border-box} body{margin:0;font-family:"Times New Roman",Times,serif;color:#000}
+    .pg{width:8.5in;height:11in;position:relative;padding:.38in .32in 0;page-break-after:always;overflow:hidden} .pg:last-child{page-break-after:auto}
+    .hdr{display:flex;justify-content:space-between;align-items:flex-start;padding:0 .45in 0 .45in} .lg{width:1.9in;text-align:center;font-size:9.5pt;line-height:1.15} .lg img{height:.95in;display:block;margin:0 auto 4px}
+    .ctr{text-align:center;font-weight:700;font-size:13.5pt;line-height:1.18;padding-top:.02in} .ctr .st{font-size:19pt}
+    .ttl{text-align:center;font-weight:700;font-size:11.5pt;margin:.2in 0 .18in}
+    .flds{display:grid;grid-template-columns:1fr 1fr;column-gap:.12in;row-gap:.24in;font-size:10pt;margin:.06in 0 .26in}
+    .fl{display:flex;align-items:flex-end} .fl .lb{white-space:nowrap;margin-right:4px} .fl .ln{flex:1;border-bottom:1px solid #000;min-height:13px;padding:0 4px;font-family:Arial,Helvetica,sans-serif;font-size:9pt}
+    table{border-collapse:collapse;width:7.86in;table-layout:fixed} td,th{border:1px solid #000;font-family:Arial,Helvetica,sans-serif;font-size:8.5pt;padding:1px 4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .th th{background:#d9d9d9;font-family:"Times New Roman",Times,serif;font-weight:400;font-size:8pt;line-height:1.15;height:.34in;vertical-align:top;text-align:center} .th th.nm,.th th.ad{text-align:left} .th small{font-size:7pt}
+    .nm{width:2.31in} .dob{width:.5in;text-align:center} td.dob{font-size:6.6pt;padding:1px 1px;text-overflow:clip} .ad{width:2.26in} .ph{width:.94in;text-align:center} .hr{width:.69in;text-align:center} .c1{width:.49in;text-align:center} .c2{width:.68in;text-align:center} .cn{width:1.17in}
+    .t1 td{height:.373in} .t2 td{height:.383in} .p2{padding-top:1.18in}
+    .cert{font-size:11pt;margin:.42in 0 0 .1in} .cert+.cert{margin-top:.22in} .u{display:inline-block;border-bottom:1px solid #000;text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:10pt}
+    .w1{width:2.85in} .w2{width:1.7in} .w3{width:3.4in;margin-right:4px} .w4{width:1.9in} .cert.sg{margin-top:.32in}
+    .pen{text-align:center;font-weight:700;font-size:9.5pt;margin-top:.3in}
+    .ft{position:absolute;left:.32in;right:.32in;bottom:.42in;display:flex;justify-content:space-between;font-size:7pt}
+  </style></head><body>${html}<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+  w.document.close();
+}
+
+const stateHead = (title) => `<div class="sh"><div>State of New Hampshire<br>Department of Safety<br>Division of Motor Vehicles</div><div class="r">Driver Education Section<br>23 Hazen Drive, Concord, NH 03305<br>(603) 227-4075</div></div><h1>${title}</h1>`;
+function printDoc(title, html, landscape) {
+  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print', true);
+  w.document.write(`<!doctype html><html><head><title>${esc(title)}</title><style>
+    @page{size:letter ${landscape?'landscape':'portrait'};margin:12mm} body{font-family:Arial,Helvetica,sans-serif;color:#000;font-size:11.5px;margin:0}
+    .sh{display:flex;justify-content:space-between;font-size:10.5px;line-height:1.35} .sh .r{text-align:right} h1{text-align:center;font-size:15px;letter-spacing:.06em;margin:10px 0 12px}
+    table{border-collapse:collapse;width:100%} .ff td{border:1px solid #000;padding:6px 8px;vertical-align:top} .ff span{font-weight:700;margin-right:4px}
+    .grid{margin-top:10px} .grid th,.grid td{border:1px solid #000;padding:4px 6px;text-align:left;height:15px} .grid th{background:#eee;font-size:10.5px} .grid small{font-weight:400}
+    .cert{margin-top:14px} .sig{display:flex;gap:30px;margin-top:34px} .sig div{border-top:1px solid #000;padding-top:3px;font-size:10px} .sig div:first-child{flex:3} .sig div:last-child{flex:1}
+    .foot{margin-top:10px;font-size:9.5px;text-align:right}</style></head><body>${html}<script>window.onload=()=>setTimeout(()=>window.print(),250)<\/script></body></html>`);
+  w.document.close();
+}
+// DSMV 210 overlay: fields printed onto the DMV's pre-printed green card. Positions are a starting point; calibrate with "Print alignment".
+/* DSMV 210 (Rev. 3/22) — prints data only onto the state's preprinted green card (US Letter).
+   Positions in mm from the sheet's top-left, measured from real cards; fine-tune with Print alignment. */
+const GREEN_POS = { last:[10,101], first:[82,101], middle:[156,101], addr:[10,117.5], city:[10,134.5], state:[64,134.5], zip:[118,134.5], dob:[172,134.5], start:[10,153], end:[172,153], school:[10,203.5] };
+function printGreen({ list = [], school, started, ended, off = {}, test }) {
+  const d = (x) => x ? new Date(x + 'T12:00').toLocaleDateString('en-US', { month:'2-digit', day:'2-digit', year:'numeric' }) : '';
+  const rows = test ? [{ last:'Lastname', first:'First', middle:'Middle', addr:'123 Main Street', city:'Hampton', state:'NH', zip:'03842', dob:'01/01/2010', start:'01/01/2026', end:'02/01/2026', school }]
+    : list.map(s => ({ last:s.last_name, first:s.first_name, middle:s.middle_name||'', addr:s.address||'', city:s.city||'', state:(s.state||'NH').toUpperCase(), zip:s.zip||'', dob:d(s.dob), start:d(started), end:d(ended), school }));
+  const F = (k, v) => `<div class="f" style="left:${GREEN_POS[k][0]}mm;top:${GREEN_POS[k][1]}mm">${esc(v)}</div>`;
+  const page = (r) => `<div class="pg ${test?'test':''}">${test?`<div class="lbl" style="top:6mm">ALIGNMENT TEST — print on plain paper, hold over a blank green card against a window.</div>
+      ${[110.4,126.7,143.6,162,212.7].map(y => `<div class="ln" style="top:${y}mm"></div>`).join('')}`:''}
+      ${Object.keys(GREEN_POS).map(k => F(k, r[k])).join('')}</div>`;
+  const w = window.open('', '_blank'); if (!w) { toast('Allow pop-ups to print', true); return false; }
+  w.document.write(`<!doctype html><html><head><title>DSMV 210 green cards</title><style>@page{size:letter portrait;margin:0} html,body{margin:0}
+    body{font-family:Arial,Helvetica,sans-serif;color:#000}
+    .pg{position:relative;width:215.9mm;height:279.4mm;overflow:hidden;page-break-after:always;break-after:page}
+    .pg:last-child{page-break-after:auto;break-after:auto}
+    .f{position:absolute;font-size:12pt;line-height:1;white-space:nowrap;transform:translate(${off.x||0}mm,${off.y||0}mm)}
+    .test .ln{position:absolute;left:8mm;right:8mm;border-top:1px dashed #999;transform:translate(0,${off.y||0}mm)} .lbl{position:absolute;left:10mm;font-size:8pt;color:#888}
+    </style></head><body>${rows.map(page).join('')}<script>window.onafterprint=()=>window.close();window.onload=()=>setTimeout(()=>window.print(),300)<\/script></body></html>`);
+  w.document.close();
+  return true;
+}
+/* After printing: record the state's preprinted number (bottom-left) for each card. */
+function recordGreen({ list, prog, onDone }) {
+  const norm = (v) => { const m = String(v||'').trim().toUpperCase().replace(/\s/g,'').match(/^G?(\d{6,7})$/); return m ? 'G' + m[1] : null; };
+  const next = (v, i) => { const m = norm(v); if (!m) return ''; const n = m.slice(1); return 'G' + String(+n + i).padStart(n.length, '0'); };
+  const many = list.length > 1;
+  const m = modal({ title:`Record green card number${many?'s':''}`, wide:many, submit:'Save', body:`
+    <p class="small">Type the number printed in the <b>bottom-left corner</b> of each green card (like <b>G4823010</b>).${many?' Type the first one — the rest fill in order. Check them against the cards.':''}</p>
+    <table class="t tbl"><thead><tr><th>Student</th><th>Green card #</th><th>Result</th></tr></thead><tbody>${list.map((s, i) => `<tr>
+      <td class="b">${esc(s.last_name)}, ${esc(s.first_name)}</td>
+      <td><input class="i" name="no_${i}" data-i="${i}" placeholder="G4823010" autocomplete="off" style="max-width:160px" ${i===0?'autofocus':''}></td>
+      <td><select class="i" name="r_${i}"><option value="ok">Printed OK</option><option value="void">Misprinted — void</option><option value="skip">Didn't print</option></select></td></tr>`).join('')}</tbody></table>
+    <p class="small muted">Nothing is saved until you press Save. The instructor signs and hand-writes the issue date.</p>`,
+    onOpen: (f) => { const first = f.querySelector('[name=no_0]'); const touched = new Set();
+      f.querySelectorAll('[data-i]').forEach(x => x.oninput = () => { if (x.dataset.i !== '0') touched.add(x.dataset.i); });
+      first.addEventListener('input', () => list.forEach((_, i) => { if (i && !touched.has(String(i))) f.querySelector(`[name=no_${i}]`).value = next(first.value, i); })); },
+    onSubmit: async (d) => {
+      const items = list.map((s, i) => ({ s, r: d['r_'+i], no: norm(d['no_'+i]), raw: d['no_'+i] })).filter(x => x.r !== 'skip');
+      const bad = items.filter(x => !x.no); if (bad.length) throw new Error(`Check the number for ${bad.map(x => x.s.first_name).join(', ')} — it should be G followed by 6 or 7 digits.`);
+      const nos = items.map(x => x.no); const dup = nos.find((n, i) => nos.indexOf(n) !== i); if (dup) throw new Error(`${dup} is entered twice.`);
+      const used = nos.length ? must(await sb.from('green_cards').select('cert_no').in('cert_no', nos)) : [];
+      if (used.length) throw new Error(`Already on record: ${used.map(u => u.cert_no).join(', ')}. Each green card number can only be used once.`);
+      const now = new Date().toISOString(); let ok = 0, vo = 0;
+      for (const x of items) { const p = prog[x.s.id] || {};
+        const base = { student_id:x.s.id, cert_no:x.no, classroom_hours:Math.round((p.classroom_min||0)/6)/10, btw_hours:Math.round((p.btw_min||0)/6)/10, obs_hours:Math.round((p.obs_min||0)/6)/10, completed_on:localDate(), issued_by:S.profile.id, printed_at:now };
+        if (x.r === 'void') { must(await sb.from('green_cards').insert({ ...base, status:'voided', void_reason:'Misprinted', voided_at:now })); vo++; }
+        else { must(await sb.from('green_cards').insert({ ...base, status:'issued' })); await sb.from('students').update({ status:'completed', completed_at:now }).eq('id', x.s.id); ok++; } }
+      toast([ok && `${ok} green card${ok>1?'s':''} recorded`, vo && `${vo} voided — print ${vo>1?'them':'it'} again`].filter(Boolean).join(' · ') || 'Nothing saved');
+      onDone && onDone(); } });
+  return m;
+}
+
+/* ---------- classes ---------- */
+PAGES.classes = async () => {
+  const pg = shell('Classes', isMgr() ? `<button class="btn p" id="nc">${ic('plus')}<span class="hide-m">New class</span></button>` : '');
+  if (isMgr()) document.getElementById('nc').onclick = () => classForm();
+  let q = sb.from('classes').select('*, locations(name,code), students(count)').order('start_date', { ascending:false });
+  const showAll = !isInstr() || location.hash.includes('all=1');
+  if (!showAll) q = q.or(`instructor_id.eq.${S.profile.id},instructor_ids.cs.{${S.profile.id}}`);
+  const rows = must(await q);
+  const grp = { active: rows.filter(c=>c.status==='active'), upcoming: rows.filter(c=>c.status==='upcoming'), completed: rows.filter(c=>c.status==='completed') };
+  const tbl = (list) => list.length ? `<table class="t stack"><thead><tr><th>Class</th><th>Location</th><th class="hide-m">Instructor</th><th>Dates</th><th>Students</th></tr></thead><tbody>${list.map(c => `<tr class="click" onclick="location.hash='#/class/${c.id}'"><td class="b">${esc(c.code)}<div class="small muted">${esc(progName(c.course_type))}</div></td><td>${esc(c.locations?.name||'')}</td><td class="hide-m">${esc(staffName(c.instructor_id))}</td><td class="small">${fmtD(c.start_date)} – ${fmtD(c.end_date)}<div class="muted">${esc(c.meets||'')}</div></td><td>${c.students?.[0]?.count||0} / ${c.capacity}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">None</div>';
+  pg.innerHTML = (isInstr() ? `<div class="seg mb"><a href="#/classes" class="${showAll?'':'on'}">My classes</a><a href="#/classes?all=1" class="${showAll?'on':''}">All classes</a></div>` : '') + ['active','upcoming','completed'].map(k => `<div class="card mb"><div class="hd"><h3>${k[0].toUpperCase()+k.slice(1)}</h3><span class="badge">${grp[k].length}</span></div><div class="bd np tw">${tbl(grp[k])}</div></div>`).join('');
+};
+function classForm(c) {
+  c = c || {};
+  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  modal({ title: c.id ? 'Edit class' : 'New class', wide:true,
+    body: `<div class="fr">${inp('code','Class code', c.code||'', 'text','required placeholder="e.g. 1116.6P"')}${sel('location_id','Classroom', S.locations.filter(l=>l.active).map(l=>[l.id,l.name]), c.location_id)}</div>
+      <div class="fr">${sel('instructor_id','Classroom instructor', instrs.map(p=>[p.id,p.full_name]), c.instructor_id)}${sel('course_type','Program', PROGRAMS().map(p => [p.key, p.name]).concat(c.course_type && !PROGRAMS().some(p => p.key === c.course_type) ? [[c.course_type, progName(c.course_type)]] : []), c.course_type)}</div>
+      <div class="fr3">${inp('start_date','Start date', c.start_date||'', 'date','required')}${inp('end_date','End date', c.end_date||'', 'date','required')}${inp('capacity','Capacity', c.capacity||30, 'number','min="1" max="30"')}</div>
+      ${inp('meets','Meets', c.meets||'', 'text','placeholder="Mon & Wed 6:00–8:00 PM"')}
+      <div class="f"><span>Teaching team (can take attendance & grades)</span><div class="chipsel">${instrs.map(p=>`<label class="cs"><input type="checkbox" name="team_${p.id}" ${(c.instructor_ids||[]).includes(p.id)?'checked':''}><span>${esc(p.full_name)}</span></label>`).join('')}</div></div>
+      ${c.id ? sel('status','Status', [['upcoming','Upcoming'],['active','Active'],['completed','Completed']], c.status) : ''}
+      <div class="small muted">NH minimum course length: 5 weeks for up to 17 students, 6 weeks for 18–30 (Saf-C 3110.04(k)).</div>`,
+    onSubmit: async (d) => {
+      const weeks = (new Date(d.end_date) - new Date(d.start_date)) / (7*86400000);
+      const need = Number(d.capacity) > 17 ? 6 : 5;
+      if (weeks < need - 0.15 && !confirm(`This class is ${weeks.toFixed(1)} weeks long. NH requires at least ${need} weeks for a class of this size. Save anyway?`)) return false;
+      const row = { code:d.code, location_id:d.location_id, instructor_id:d.instructor_id, course_type:d.course_type, start_date:d.start_date, end_date:d.end_date, capacity:Number(d.capacity)||30, meets:d.meets||null, instructor_ids: instrs.filter(p => d['team_'+p.id]).map(p => p.id) };
+      if (d.status) row.status = d.status;
+      if (c.id) must(await sb.from('classes').update(row).eq('id', c.id)); else { const r = must(await sb.from('classes').insert(row).select().single()); location.hash = `#/class/${r.id}/sessions`; }
+      toast('Class saved'); route();
+    } });
+}
+
+
+/* ---------- chapters, essays, checklist ---------- */
+const STU_CHECKS = [['birth_cert','Birth certificate'],['policy','Policies signed'],['family_10h','10 hours with family'],['contract_signed','School contract'],['sign_test','Sign test passed'],['glasses','Wears glasses / contacts']];
+const checkVal = (s, k) => k === 'policy' ? !!s.policy_signed_at : !!s[k];
+function checklistHtml(s, editable) {
+  return `<div class="cklist">${STU_CHECKS.map(([k,l]) => `<button type="button" class="ck ${checkVal(s,k)?'on':''}" data-ck="${k}" ${editable?'':'disabled'}><b>${checkVal(s,k)?'✓':''}</b>${l}</button>`).join('')}</div>`;
+}
+function bindChecklist(root, s) {
+  root.querySelectorAll('[data-ck]:not([disabled])').forEach(b => b.onclick = async () => {
+    const k = b.dataset.ck, v = !b.classList.contains('on');
+    try { must(await sb.rpc('set_student_check', { p_student: s.id, p_field: k, p_value: v }));
+      b.classList.toggle('on', v); b.querySelector('b').textContent = v ? '✓' : '';
+      if (k === 'policy') s.policy_signed_at = v ? new Date().toISOString() : null; else s[k] = v;
+    } catch (e) { toast(friendly(e), true); } });
+}
+const wordCount = (t) => (String(t||'').trim().match(/\S+/g) || []).length;
+// state of one chapter for one student: '' (not yet), present, absent (red), essay (green), makeup
+const markState = (m) => !m ? '' : m.status === 'present' ? (m.made_up ? 'makeup' : 'present') : (m.essay_received ? 'essay' : 'absent');
+const MARK_LABEL = { '':'Not yet', present:'Present', makeup:'Made up', absent:'Missed — essay due', essay:'Essay received' };
+function essayModal(student, o, mark, onDone) {
+  modal({ title: `${o.label} — make-up essay`, wide:true,
+    body: `<p class="small muted">${esc(sname(student))} missed ${esc(o.label)}. They need a 500-word essay on the chapter. Paste it here, or just tick “Essay received” if it was handed in on paper.</p>
+      ${txt('essay_text','Essay (optional)', mark?.essay_text||'', 'rows="9" id="et"')}
+      <div class="row small mb"><span id="wc" class="badge">0 words</span><span class="muted">500 words needed</span></div>
+      ${chk('essay_received','Essay received (500+ words)', mark?.essay_received)}
+      <div class="mt" id="mkf"></div>`,
+    onOpen: async (f) => {
+      const t = f.querySelector('#et'), wc = f.querySelector('#wc');
+      const upd = () => { const n = wordCount(t.value); wc.textContent = `${n} words`; wc.className = 'badge ' + (n >= 500 ? 'green' : n ? 'amber' : ''); };
+      t.oninput = upd; upd();
+      try { const ms = must(await sb.rpc('find_makeup', { p_class_no: o.class_no }));
+        f.querySelector('#mkf').innerHTML = `<div class="small b mb">Or sit in on Class ${o.class_no} at another location:</div>` + (ms.length ? ms.map(m => `<div class="row small" style="padding:4px 0"><span class="badge blue">${esc(m.class_code)}</span>${esc(m.location||'')} · ${fmtDs(m.date)} ${fmtTime(m.start_time)} · ${esc(m.instructor||'')}</div>`).join('') : '<div class="small muted">No upcoming Class ' + o.class_no + ' sessions scheduled.</div>');
+      } catch (e) {}
+    },
+    onSubmit: async (d) => {
+      const words = wordCount(d.essay_text);
+      if (d.essay_received && d.essay_text && words < 500 && !confirm(`This essay is only ${words} words. Mark as received anyway?`)) return false;
+      must(await sb.from('chapter_marks').upsert({ student_id: student.id, outline_seq: o.seq, status: 'absent', session_id: mark?.session_id || null, essay_received: !!d.essay_received, essay_words: words || mark?.essay_words || null, essay_text: d.essay_text || null, updated_by: S.profile.id, updated_at: new Date().toISOString() }, { onConflict: 'student_id,outline_seq' }));
+      toast(d.essay_received ? 'Essay marked received' : 'Essay saved'); onDone && onDone();
+    } });
+}
+function chapterStrip(student, marks, editable, onDone) {
+  const M = Object.fromEntries(marks.map(m => [m.outline_seq, m]));
+  const html = `<div class="chstrip">${OUTLINE.map(o => { const st = markState(M[o.seq]);
+    return `<button type="button" class="chc ${st}" data-seq="${o.seq}" title="${esc(o.label)}: ${MARK_LABEL[st]}"><small>Class ${o.class_no}</small>${esc(o.label)}</button>`; }).join('')}</div>
+    <div class="row small mt muted"><span><i class="dot" style="background:var(--green)"></i> Present / essay in</span><span><i class="dot" style="background:var(--red)"></i> Missed — essay due</span><span><i class="dot" style="background:#cbd5e1"></i> Not yet</span></div>`;
+  const bind = (root) => root.querySelectorAll('.chc').forEach(b => b.onclick = () => {
+    const o = OUTLINE.find(x => x.seq === Number(b.dataset.seq)), m = M[o.seq];
+    if (m && m.status === 'absent' && editable) return essayModal(student, o, m, onDone);
+    if (m?.essay_text) return modal({ title: o.label + ' essay', body: `<div style="white-space:pre-wrap">${esc(m.essay_text)}</div>`, submit: 'Close', onSubmit: () => {} });
+    toast(`${o.label}: ${MARK_LABEL[markState(m)]}`); });
+  return { html, bind };
+}
+
+PAGES.class = async (id, tab, sub) => {
+  const c = must(await sb.from('classes').select('*, locations(name)').eq('id', id).single());
+  tab = tab || (c.onboarded_at || c.status === 'completed' ? 'roster' : 'dayone');
+  const canTeach = isAdmin() || c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id);
+  await loadOutline();
+  const pg = shell(`Class ${c.code}`, isMgr() ? `<button class="btn" id="ec">Edit class</button>` : '');
+  if (isMgr()) document.getElementById('ec').onclick = () => classForm(c);
+  const [students, sessions, prog] = await Promise.all([
+    sb.from('students').select('*').eq('class_id', id).order('last_name').then(must),
+    sb.from('class_sessions').select('*').eq('class_id', id).order('date').order('start_time').then(must),
+    progressMap() ]);
+  const tabs = [['dayone','Day one'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Schedule'],['overview','State forms']];
+  const totalSessMin = sessions.reduce((a,s)=>a+sessMin(s),0);
+  pg.innerHTML = `<div class="row mb small"><span class="badge blue">${esc(c.status)}</span><span>${esc(c.locations?.name||'')}</span>·<span>${esc([c.instructor_id].concat((c.instructor_ids||[]).filter(x=>x!==c.instructor_id)).map(staffName).join(', '))}</span>·<span>${fmtD(c.start_date)} – ${fmtD(c.end_date)}</span>·<span>${students.length}/${c.capacity} students</span>·<span>${hrs(totalSessMin)} scheduled</span></div>
+    <div class="tabs">${tabs.map(([k,l]) => `<a href="#/class/${id}/${k}" class="${tab===k?'on':''}">${l}</a>`).join('')}</div><div id="ct"></div>`;
+  const ct = pg.querySelector('#ct');
+
+  if (tab === 'dayone') {
+    const ids = students.map(x => x.id);
+    const [docs, inv, ps] = await Promise.all([ ids.length ? sb.from('student_documents').select('student_id,doc_key').in('student_id', ids).then(must) : [],
+      ids.length ? sb.from('invites').select('student_id,relation,claimed_at').in('student_id', ids).then(must) : [], sb.rpc('payment_status').then(must) ]);
+    const req = REQ_DOCS(); const pmap = Object.fromEntries(ps.map(x => [x.student_id, x]));
+    const docCount = (sid) => new Set(docs.filter(d => d.student_id === sid && req.some(r => r.key === d.doc_key)).map(d => d.doc_key)).size;
+    const done = students.filter(x => docCount(x.id) === req.length && x.address && x.dob).length;
+    ct.innerHTML = `<div class="note"><div><b>Day one is when the roster is built.</b> Add each student as they arrive, photograph their documents, and confirm who pays. Login links go out by text automatically.</div></div>
+      <div class="row mb"><button class="btn p" id="ob">${ic('plus')}Add student</button><span class="sp"></span><span class="small muted">${done} of ${students.length} complete</span></div>
+      <div class="card"><div class="bd np tw">${students.length ? `<table class="t stack tbl"><thead><tr><th>Student</th><th>Details</th><th>Documents</th><th>Who pays</th><th>Logins</th><th>Tuition</th><th></th></tr></thead><tbody>${students.map(x => {
+        const n = docCount(x.id), iv = inv.filter(i => i.student_id === x.id), pst = pmap[x.id];
+        const miss = [!x.dob && 'DOB', !x.address && 'address', !x.phone && 'cell', x.payer === 'parent' && !x.parent_phone && 'parent cell'].filter(Boolean);
+        return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a></td>
+          <td>${miss.length ? `<span class="red small">Missing ${miss.join(', ')}</span>` : '<span class="st green">✓</span>'}</td>
+          <td>${n === req.length ? '<span class="st green">✓ All</span>' : `<span class="st">${n} of ${req.length}</span>`}</td>
+          <td>${x.payer === 'student' ? 'Student' : 'Parent'}</td>
+          <td class="small">${iv.length ? iv.map(i => `${i.relation === 'parent' ? 'Parent' : 'Student'} ${i.claimed_at ? '✓' : '· sent'}`).join('<br>') : '<span class="muted">Not sent</span>'}</td>
+          <td>${pst ? `<span class="st ${pst.status==='paid'?'green':pst.status==='partial'?'blue':''}">${pst.status==='paid'?'Paid':pst.status==='none'?'—':money(pst.charged - pst.paid)+' due'}</span>` : '—'}</td>
+          <td class="c-act"><button class="btn sm" data-ph="${x.id}">${ic('camera')}Photos</button><button class="btn sm g" data-ed="${x.id}">Edit</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students yet. Tap <b>Add student</b> as each one arrives.</div>'}</div></div>`;
+    ct.querySelector('#ob').onclick = () => studentForm({ class_id: id, kind:'driver_ed' }, { onboard:true });
+    ct.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => studentDocs(students.find(x => x.id === b.dataset.ph), () => route()));
+    ct.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => studentForm(students.find(x => x.id === b.dataset.ed)));
+    if (!c.onboarded_at && students.length) sb.from('classes').update({ onboarded_at: new Date().toISOString() }).eq('id', id).then(() => {});
+  }
+
+  if (tab === 'roster') {
+    ct.innerHTML = `<div class="card"><div class="hd"><h3>Students</h3><span class="sp"></span>${isStaff()?`<button class="btn sm p" id="as">${ic('plus')}Add student</button>`:''}</div><div class="bd np tw">${students.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Classroom (30h)</th><th>Behind wheel (10h)</th><th>Observation (6h)</th><th class="hide-m">Missed / essays</th></tr></thead><tbody>${students.map(s => { const p = prog[s.id]||{};
+      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))}${s.iep?' <span class="badge">IEP</span>':''}${s.glasses?' <span class="badge">👓</span>':''}<div>${townTag(s.city)}</div></td><td>${bar(p.classroom_min,1800)}<span class="small">${hrs(p.classroom_min)}</span></td><td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span></td><td class="hide-m">${p.chapters_absent ? `<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed${p.essays_missing?` · ${p.essays_missing} due`:' · in'}</span>`:'—'}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students yet.</div>'}</div></div>`;
+    if (isStaff()) ct.querySelector('#as').onclick = () => studentForm({ class_id: id }, { onboard: true });
+  }
+
+  if (tab === 'sessions') {
+    const mc = sessions.filter(s=>s.is_motorcycle).length, tt = sessions.filter(s=>s.is_tractor_trailer).length;
+    const warn = []; const byDay = {}, byWeek = {};
+    sessions.forEach(s => { byDay[s.date]=(byDay[s.date]||0)+sessMin(s); const d=new Date(s.date+'T12:00:00'); const wk = addDays(s.date, -d.getDay()); byWeek[wk]=(byWeek[wk]||0)+sessMin(s); });
+    Object.entries(byDay).forEach(([d,m]) => m>120 && warn.push(`${fmtD(d)} has ${hrs(m)} of class — max 2 hours per day.`));
+    Object.entries(byWeek).forEach(([w,m]) => m>360 && warn.push(`Week of ${fmtD(w)} has ${hrs(m)} — max 6 hours per week (Sun–Sat).`));
+    if (sessions.length && totalSessMin < 1800) warn.push(`Only ${hrs(totalSessMin)} scheduled — NH requires at least 30 classroom hours.`);
+    if (sessions.length && !mc) warn.push('No session is marked as the 45-min motorcycle safety segment.'); if (sessions.length && !tt) warn.push('No session is marked as the 45-min tractor-trailer awareness segment.');
+    const missing = [...Array(15)].map((_,i)=>i+1).filter(n => !sessions.some(x => x.class_no === n));
+    const teachers = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+    ct.innerHTML = `${warn.map(w=>`<div class="alert">${esc(w)}</div>`).join('')}
+      ${sessions.length && missing.length ? `<div class="alert small">Not scheduled yet: Class ${missing.join(', ')}</div>`:''}
+      <div class="card"><div class="hd"><h3>Classes 1–15</h3><span class="sp"></span>${isMgr()?`<button class="btn sm ${sessions.length?'':'p'}" id="gen">Generate 15 classes</button><button class="btn sm" id="ads">${ic('plus')}Add one</button>`:''}</div>
+      <div class="bd np tw">${sessions.length?`<table class="t stack"><thead><tr><th>Class</th><th>Chapters</th><th>Date</th><th>Time</th><th>Taught by</th><th></th></tr></thead><tbody>${sessions.map(x=>`<tr><td class="b"><span class="cno">${x.class_no||'—'}</span></td><td>${esc(classChapters(x.class_no)||x.topic||'')} ${x.is_motorcycle?'<span class="badge blue">Motorcycle</span>':''} ${x.is_tractor_trailer?'<span class="badge blue">Tractor-trailer</span>':''}</td><td>${fmtDs(x.date)}</td><td>${fmtTime(x.start_time)}–${fmtTime(x.end_time)}</td><td>${esc(staffName(sessTeacher({ ...x, classes:c })))}${x.taught_by && x.taught_by!==c.instructor_id?' <span class="badge amber">Sub</span>':''}</td><td style="text-align:right"><a class="btn sm" href="#/class/${id}/attendance/${x.id}">Attendance</a> ${isMgr()||canTeach?`<button class="btn sm" data-es="${x.id}">Edit</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">No classes scheduled yet. Tap “Generate 15 classes” to build the whole course from the master outline.</div>'}</div></div>`;
+    const sessForm = (x={}) => modal({ title: x.id?'Edit class session':'Add class session',
+      body:`<div class="fr">${sel('class_no','Class #', [...Array(15)].map((_,i)=>[i+1, `Class ${i+1} · ${classChapters(i+1)}`]), x.class_no||missing[0]||1, isMgr()?'':'disabled')}${sel('taught_by','Taught by (substitute?)', [['','— class instructor —']].concat(teachers.map(p=>[p.id,p.full_name])), x.taught_by||'')}</div>
+        ${isMgr()?`<div class="fr3">${inp('date','Date', x.date||c.start_date||'', 'date','required')}${inp('start_time','Start', (x.start_time||'18:00').slice(0,5), 'time','required')}${inp('end_time','End', (x.end_time||'20:00').slice(0,5), 'time','required')}</div>
+        ${chk('is_motorcycle','Includes 45-min motorcycle safety segment', x.is_motorcycle)}${chk('is_tractor_trailer','Includes 45-min tractor-trailer awareness segment', x.is_tractor_trailer)}`:''}`,
+      onSubmit: async (d) => {
+        if (!isMgr()) { must(await sb.from('class_sessions').update({ taught_by: d.taught_by||null }).eq('id', x.id)); toast('Saved'); return route(); }
+        const n = Number(d.class_no);
+        const row = { class_id:id, class_no:n, session_no:n, topic:`Class ${n} · ${classChapters(n)}`, date:d.date, start_time:d.start_time, end_time:d.end_time, taught_by:d.taught_by||null, is_motorcycle:!!d.is_motorcycle, is_tractor_trailer:!!d.is_tractor_trailer };
+        if (x.id) must(await sb.from('class_sessions').update(row).eq('id', x.id)); else must(await sb.from('class_sessions').insert(row)); toast('Saved'); route(); } });
+    ct.querySelectorAll('[data-es]').forEach(b => b.onclick = () => sessForm(sessions.find(x => x.id === b.dataset.es)));
+    if (isMgr()) {
+      ct.querySelector('#ads').onclick = () => sessForm();
+      ct.querySelector('#gen').onclick = () => modal({ title:'Generate Classes 1–15', body:`<p class="small muted">Creates any missing classes (1–15) in the master-outline order, on the weekdays you pick, starting from the first date. NH limits: 2 hrs/day, 6 hrs/week.</p>
+        <div class="fr">${inp('from','First class date', c.start_date||'', 'date','required')}<div></div></div>
+        <div class="row mb">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>`<label class="chk"><input type="checkbox" name="d${i}" ${[1,3].includes(i)?'checked':''}> ${d}</label>`).join('')}</div>
+        <div class="fr">${inp('start_time','Start', '18:00', 'time')}${inp('end_time','End', '20:00', 'time')}</div>
+        <div class="small muted">Will create: Class ${missing.join(', ') || '— (all 15 already exist)'}</div>`,
+        submit:'Generate', onSubmit: async (d) => {
+          const len = sessMin({ start_time:d.start_time, end_time:d.end_time }); if (len<=0 || len>120) throw new Error('Each class must be 2 hours or less.');
+          const days = [0,1,2,3,4,5,6].filter(i => d['d'+i]); if (!days.length) throw new Error('Pick at least one weekday.');
+          if (!missing.length) throw new Error('All 15 classes already exist.');
+          const taken = new Set(sessions.map(x => x.date)); let cur = d.from, rows = [], i = 0;
+          while (i < missing.length && rows.length < 40) { const wd = new Date(cur+'T12:00:00').getDay();
+            if (days.includes(wd) && !taken.has(cur)) { const n = missing[i++]; rows.push({ class_id:id, class_no:n, session_no:n, date:cur, start_time:d.start_time, end_time:d.end_time, topic:`Class ${n} · ${classChapters(n)}` }); }
+            cur = addDays(cur,1); }
+          must(await sb.from('class_sessions').insert(rows)); toast(`${rows.length} classes created`); route(); } });
+    }
+  }
+
+  if (tab === 'attendance') {
+    const sess = sessions.find(x => x.id === sub) || sessions.find(x => x.date === localDate()) || sessions.filter(x => x.date <= localDate()).pop() || sessions[0];
+    const view = sub === 'grid' ? 'grid' : 'tonight';
+    const seqs = OUTLINE.filter(o => o.class_no === sess?.class_no);
+    const ids = students.map(x => x.id);
+    let marks = ids.length ? must(await sb.from('chapter_marks').select('*').in('student_id', ids)) : [];
+    // make-up visitors: students from other classes marked on this session
+    let visitors = [];
+    if (sess) { const vm = must(await sb.from('chapter_marks').select('*, students(id,first_name,last_name,city,class_id)').eq('session_id', sess.id));
+      visitors = vm.filter(m => m.students && m.students.class_id !== id); const seen = new Set();
+      visitors = visitors.filter(m => !seen.has(m.student_id) && seen.add(m.student_id)).map(m => m.students);
+      marks = marks.concat(vm.filter(m => m.students && m.students.class_id !== id)); }
+    const M = {}; marks.forEach(m => M[m.student_id+':'+m.outline_seq] = m);
+    const canMark = isMgr() || canTeach || (sess && sess.taught_by === S.profile.id);
+    const roster = students.concat(visitors);
+    const checksCell = (st) => `<div class="mini">${STU_CHECKS.slice(0,3).map(([k,l]) => `<span class="${checkVal(st,k)?'on':''}" title="${l}">${l.split(' ')[0]}</span>`).join('')}${isMgr()?payBadge(st.id):''}</div>`;
+    const head = `<div class="row mb"><div class="seg"><a class="${view==='tonight'?'on':''}" href="#/class/${id}/attendance/${sess?.id||''}">Tonight</a><a class="${view==='grid'?'on':''}" href="#/class/${id}/attendance/grid">Whole course</a></div><span class="sp"></span></div>`;
+    if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Sessions tab → Generate 15 classes).</div>'; return; }
+
+    if (view === 'grid') {
+      ct.innerHTML = head + `<div class="card"><div class="hd"><h3>Attendance — all chapters</h3><span class="small muted">Red = missed (essay due) · Green = present / essay in · tap a red box to record the essay</span></div>
+        <div class="bd np tw"><table class="t agrid"><thead><tr><th>Student</th>${OUTLINE.map(o=>`<th title="Class ${o.class_no}"><small>${o.class_no}</small>${esc(o.label.replace('Ch ','').replace('Signs','Sg').replace('Review','Rv').replace('Final','Fn'))}</th>`).join('')}<th>Essays due</th></tr></thead><tbody>${students.map(st => { let due = 0;
+          return `<tr><td class="b"><a href="#/student/${st.id}">${esc(sname(st))}</a>${townTag(st.city)}</td>${OUTLINE.map(o => { const m = M[st.id+':'+o.seq], k = markState(m); if (k==='absent') due++;
+            return `<td><button class="ac ${k}" data-s="${st.id}" data-seq="${o.seq}" title="${esc(o.label)}: ${MARK_LABEL[k]}">${k==='absent'?'✕':k===''?'':'✓'}</button></td>`; }).join('')}<td>${due?`<span class="badge red">${due}</span>`:'<span class="badge green">0</span>'}</td></tr>`; }).join('')}</tbody></table></div></div>`;
+      ct.querySelectorAll('.ac').forEach(b => b.onclick = () => { const st = students.find(x => x.id === b.dataset.s), o = OUTLINE.find(x => x.seq === Number(b.dataset.seq)), m = M[st.id+':'+o.seq];
+        if (m?.status === 'absent' && canMark) essayModal(st, o, m, () => route()); else toast(`${sname(st)} · ${o.label}: ${MARK_LABEL[markState(m)]}`); });
+      return;
+    }
+
+    ct.innerHTML = head + `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="ss" style="max-width:420px;font-size:1.05em">${sessions.map(x=>`<option value="${x.id}" ${x.id===sess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)} · ${esc(classChapters(x.class_no))}</option>`).join('')}</select><span class="sp"></span>
+        ${canMark?`<label class="small">Taught by <select class="i" id="tb" style="width:auto;display:inline-block">${[['', staffName(c.instructor_id)+' (class instructor)']].concat(S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)&&p.id!==c.instructor_id).map(p=>[p.id,p.full_name])).map(([v,l])=>`<option value="${v}" ${(sess.taught_by||'')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`:''}</div>
+        <div class="tonight mt"><div class="cno big">${sess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(sess.class_no) || 'No chapters set')}</div><div class="small muted">${fmtD(sess.date)} · ${fmtTime(sess.start_time)}–${fmtTime(sess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>
+      ${seqs.length ? `<div class="card"><div class="hd"><h3>Who's here?</h3><span class="sp"></span>${canMark?`<button class="btn" id="allp">Everyone's here</button>`:''}</div>
+      <div class="bd np">${roster.map(st => { const m = M[st.id+':'+seqs[0].seq]; const k = m ? m.status : '';
+        const vis = st.class_id !== id;
+        return `<div class="arow" data-st="${st.id}"><div class="nm"><a class="b" href="#/student/${st.id}">${esc(sname(st))}</a> ${vis?'<span class="badge amber">Make-up</span>':''}${townTag(st.city)}${!vis&&sess.class_no===1?checksCell(st):''}</div>
+          <div class="pa"><button type="button" class="big pbtn ${k==='present'?'on':''}" data-v="present" ${canMark?'':'disabled'}>✓ Here</button><button type="button" class="big abtn ${k==='absent'?'on':''}" data-v="absent" ${canMark?'':'disabled'}>✕ Absent</button></div></div>`; }).join('') || '<div class="empty">No students.</div>'}
+      </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Sessions tab.</div>'}
+      ${sess.class_no===1 ? `<div class="note mt"><div><b>First night:</b> collect each student's documents — tap <b>Collect documents</b>, pick the student, and snap a photo of each one.</div><a class="btn p" href="#/documents/students/${id}">${ic('camera')} Collect documents</a></div>`:''}`;
+    ct.querySelector('#ss').onchange = (e) => location.hash = `#/class/${id}/attendance/${e.target.value}`;
+    const tb = ct.querySelector('#tb'); if (tb) tb.onchange = async () => { try { must(await sb.from('class_sessions').update({ taught_by: tb.value || null }).eq('id', sess.id)); toast('Saved — pay goes to ' + (tb.value ? staffName(tb.value) : staffName(c.instructor_id))); } catch(e) { toast(friendly(e), true); } };
+    ct.querySelectorAll('.arow').forEach(r => r.querySelectorAll('.pa button').forEach(b => b.onclick = () => { r.querySelectorAll('.pa button').forEach(x => x.classList.remove('on')); b.classList.add('on'); }));
+    const allp = ct.querySelector('#allp'); if (allp) allp.onclick = () => ct.querySelectorAll('.arow .pbtn').forEach(b => b.click());
+    const amk = ct.querySelector('#amk'); if (amk) amk.onclick = () => modal({ title:'Add make-up student', body:`<p class="small muted">A student from another class sitting in on Class ${sess.class_no} to make up ${esc(classChapters(sess.class_no))}.</p><input class="i" id="mq" placeholder="Type a name…"><div id="mr" class="mt"></div>`, submit:'Close',
+      onOpen: (f) => { const q = f.querySelector('#mq'); q.oninput = async () => { if (q.value.trim().length < 2) return;
+        const r = must(await sb.from('students').select('id,first_name,last_name,city,class_id,classes(code)').or(`first_name.ilike.%${q.value.trim()}%,last_name.ilike.%${q.value.trim()}%`).neq('class_id', id).limit(8));
+        f.querySelector('#mr').innerHTML = r.map(x => `<button type="button" class="btn sm mb" data-add="${x.id}">${esc(sname(x))} · ${esc(x.classes?.code||'')}</button> `).join('') || '<div class="small muted">No match.</div>';
+        f.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => { try {
+          must(await sb.from('chapter_marks').upsert(seqs.map(o => ({ student_id:b.dataset.add, outline_seq:o.seq, status:'present', made_up:true, session_id:sess.id, essay_received:false, updated_by:S.profile.id, updated_at:new Date().toISOString() })), { onConflict:'student_id,outline_seq' }));
+          toast('Make-up recorded'); document.getElementById('modal-root').innerHTML=''; route(); } catch(e) { toast(friendly(e), true); } }); }; },
+      onSubmit: () => {} });
+    const sva = ct.querySelector('#sva'); if (sva) sva.onclick = async () => {
+      const rows = []; ct.querySelectorAll('.arow').forEach(r => { const on = r.querySelector('.pa button.on'); if (!on) return;
+        seqs.forEach(o => { const old = M[r.dataset.st+':'+o.seq] || {}; rows.push({ student_id:r.dataset.st, outline_seq:o.seq, status:on.dataset.v, session_id:sess.id, made_up: on.dataset.v==='present' ? !!(old.made_up) : false, essay_received: on.dataset.v==='absent' ? !!old.essay_received : false, updated_by:S.profile.id, updated_at:new Date().toISOString() }); }); });
+      if (!rows.length) return toast('Tap Here or Absent for each student first', true);
+      try { must(await sb.from('chapter_marks').upsert(rows, { onConflict:'student_id,outline_seq' })); toast(`Attendance saved (${rows.length/seqs.length} students)`); route(); } catch (e) { toast(friendly(e), true); } };
+  }
+
+  if (tab === 'gradebook') {
+    let items = must(await sb.from('grade_items').select('*').eq('class_id', id).order('sort').order('created_at'));
+    const tests = OUTLINE.filter(o => o.has_test);
+    const missingItems = tests.filter(o => !items.some(i => i.outline_seq === o.seq));
+    if (missingItems.length && canTeach) {
+      try { const ins = must(await sb.from('grade_items').insert(missingItems.map(o => ({ class_id:id, name: o.label === 'Final' ? 'Final exam' : o.label + ' test', kind: o.label === 'Final' ? 'final' : 'test', max_points: o.questions || 10, sort: o.seq, outline_seq: o.seq }))).select());
+        items = items.concat(ins).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); }
+    }
+    const grades = items.length ? must(await sb.from('grades').select('*').in('item_id', items.map(i=>i.id))) : [];
+    const G = {}; grades.forEach(g => G[g.item_id+':'+g.student_id] = g);
+    const P = passPct();
+    const pctOf = (it, g) => g && g.points != null ? Math.round(Number(g.points)/Number(it.max_points)*1000)/10 : null;
+    const avg = (sid, kind) => { let p=0, m=0; items.filter(it => kind ? it.kind===kind : it.kind!=='final').forEach(it => { const g = G[it.id+':'+sid]; if (g && g.points!=null) { p += Number(g.points); m += Number(it.max_points); } }); return m ? Math.round(p/m*1000)/10 : null; };
+    const badge = (v) => `<span class="badge ${v==null?'':v>=P?'green':'red'}">${v==null?'—':v+'%'}</span>`;
+    ct.innerHTML = `<div class="alert blue small">Type the <b>number wrong</b> — the app works out the score. Passing is <b>${P}%</b> on every quiz and exam. Tests are taken in class (Saf-C 3110.04(i)).</div>
+      <div class="card"><div class="hd"><h3>Gradebook</h3><span class="sp"></span>${canTeach?`<button class="btn sm" id="agi">${ic('plus')}Extra quiz</button>`:''}</div>
+      <div class="bd np tw">${items.length ? `<table class="t gb"><thead><tr><th>Student</th>${items.map(it=>`<th>${esc(it.name.replace(' test',''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}<th>Chapter avg</th><th>Final</th></tr></thead><tbody>${students.map(st => `<tr><td class="b">${esc(sname(st))}</td>${items.map(it => { const g = G[it.id+':'+st.id]; const w = g ? (g.wrong ?? (g.points!=null ? it.max_points - g.points : '')) : ''; const pc = pctOf(it, g);
+          return `<td><input ${canTeach?'':'disabled'} data-it="${it.id}" data-s="${st.id}" value="${w}" inputmode="numeric" placeholder="# wrong" class="${pc==null?'':pc>=P?'pass':'fail'}"><div class="pc" data-pc="${it.id}:${st.id}">${pc==null?'':pc+'%'}</div></td>`; }).join('')}<td data-avg="${st.id}">${badge(avg(st.id))}</td><td data-fin="${st.id}">${badge(avg(st.id,'final'))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Gradebook will build itself from the outline.</div>'}</div></div>`;
+    if (canTeach) {
+      ct.querySelector('#agi').onclick = () => modal({ title:'Add a quiz', body:`${inp('name','Name','', 'text','required placeholder="Pop quiz — signs"')}${inp('max_points','Number of questions', 10, 'number','min="1"')}`,
+        onSubmit: async (d) => { must(await sb.from('grade_items').insert({ class_id:id, name:d.name, kind:'quiz', max_points:Number(d.max_points)||10, sort: 100 + items.length })); route(); } });
+      ct.querySelectorAll('input[data-it]').forEach(i => i.onchange = async () => {
+        const it = items.find(x => x.id === i.dataset.it); const raw = i.value.trim();
+        const w = raw === '' ? null : Number(raw); if (w != null && (isNaN(w) || w < 0 || w > it.max_points)) { toast(`Enter 0–${it.max_points}`, true); return; }
+        const pts = w == null ? null : it.max_points - w;
+        try { must(await sb.from('grades').upsert({ item_id:it.id, student_id:i.dataset.s, points:pts, wrong:w, entered_by:S.profile.id, updated_at:new Date().toISOString() }, { onConflict:'item_id,student_id' }));
+          G[it.id+':'+i.dataset.s] = { points:pts, wrong:w }; const pc = pctOf(it, G[it.id+':'+i.dataset.s]);
+          i.className = pc==null?'':pc>=P?'pass':'fail'; ct.querySelector(`[data-pc="${it.id}:${i.dataset.s}"]`).textContent = pc==null?'':pc+'%';
+          ct.querySelector(`[data-avg="${i.dataset.s}"]`).innerHTML = badge(avg(i.dataset.s)); ct.querySelector(`[data-fin="${i.dataset.s}"]`).innerHTML = badge(avg(i.dataset.s,'final'));
+        } catch (e) { toast(friendly(e), true); } });
+    }
+  }
+
+  if (tab === 'overview') {
+    const third = sessions[2];
+    ct.innerHTML = `<div class="grid g2"><div class="card"><div class="hd"><h3>DSMV 99 — Enrollee Report</h3></div><div class="bd">
+        <p class="small">Must be typed and submitted to the DMV <b>before the 3rd class meeting</b> (Saf-C 3110.18).${third?` 3rd meeting: <b>${fmtDs(third.date)}</b>.`:''}</p>
+        <p>${c.dsmv99_sent_at ? `<span class="badge green">Sent ${fmtD(c.dsmv99_sent_at)}</span>` : (third && daysUntil(third.date) <= 3 ? '<span class="badge red">Due now</span>' : '<span class="badge amber">Not sent</span>')}</p>
+        <div class="row"><button class="btn sm" id="p99">Print enrollee list</button>${isMgr() && !c.dsmv99_sent_at ? '<button class="btn sm p" id="m99">Mark as sent</button>':''}</div></div></div>
+      <div class="card"><div class="hd"><h3>Enrollment rules</h3></div><div class="bd small">
+        <p>• No enrollment after the course starts (Saf-C 3110.09).</p><p>• Students must be 15 yrs 9 mos by the first class, or turn 16 by the last (Saf-C 3110.01).</p><p>• A student who doesn't finish may resume within 6 months of their last class (Saf-C 3110.08(c)).</p></div></div></div>`;
+    ct.querySelector('#p99').onclick = () => { const w = window.open('', '_blank'); w.document.write(`<html><head><title>DSMV 99 — ${esc(c.code)}</title><style>body{font-family:Arial;padding:30px}td,th{border:1px solid #999;padding:6px 10px;text-align:left}table{border-collapse:collapse;width:100%}</style></head><body><h2>Driver Education Enrollee Report — ${esc(SN())}</h2><p>Class: ${esc(c.code)} · Location: ${esc(c.locations?.name||'')} · Instructor: ${esc(staffName(c.instructor_id))}<br>Course: ${fmtD(c.start_date)} – ${fmtD(c.end_date)} · ${esc(c.meets||'')}</p><table><tr><th>#</th><th>Student name</th><th>Date of birth</th></tr>${students.map((s,i)=>`<tr><td>${i+1}</td><td>${esc(s.last_name)}, ${esc(s.first_name)}</td><td>${s.dob?fmtD(s.dob):''}</td></tr>`).join('')}</table><p style="margin-top:20px;font-size:12px">Transfer these names onto the official DSMV 99 form.</p></body></html>`); w.document.close(); w.print(); };
+    const m99 = ct.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.from('classes').update({ dsmv99_sent_at:new Date().toISOString() }).eq('id', id)); toast('Marked as sent'); route(); };
+  }
+};
+
+/* ---------- students ---------- */
+const ageOn = (dob, on = localDate()) => { if (!dob) return null; const b = new Date(dob+'T12:00:00'), d = new Date(on+'T12:00:00'); let a = d.getFullYear()-b.getFullYear(); if (d < new Date(d.getFullYear(), b.getMonth(), b.getDate(), 12)) a--; return a; };
+const autoPayer = (kind, dob) => (kind === 'private' || (ageOn(dob) ?? 0) >= Number(S.settings.adult_age || 18)) ? 'student' : 'parent';
+function studentForm(s = {}, opts = {}) {
+  const onboard = !!opts.onboard;
+  modal({ title: s.id ? 'Edit student' : onboard ? 'Day one — add student' : 'New student', wide:true, submit: onboard ? 'Save & take document photos' : 'Save', body: `
+    ${onboard ? '<div class="note"><div><b>Day-one check-in.</b> Fill in the student, confirm who pays, then take photos of their documents. The student and the payer each get a text with a link to set up their login.</div></div>' : ''}
+    ${sel('kind','Type', [['driver_ed','Driver education student'],['private','Private drives only']], s.kind||'driver_ed')}
+    <div class="fr3">${inp('first_name','First name', s.first_name||'', 'text','required')}${inp('middle_name','Middle name', s.middle_name||'')}${inp('last_name','Last name', s.last_name||'', 'text','required')}</div>
+    <div class="fr3">${inp('dob','Date of birth', s.dob||'', 'date')}${inp('phone','Student cell', s.phone||'', 'tel')}${inp('email','Student email', s.email||'', 'email')}</div>
+    <div class="fr">${inp('address','Physical address', s.address||'')}<div class="fr3">${inp('city','Town', s.city||'')}${inp('state','State', s.state||'NH', 'text','maxlength="2"')}${inp('zip','Zip', s.zip||'', 'text','inputmode="numeric" maxlength="10"')}</div></div>
+    <div class="fr">${inp('high_school','School', s.high_school||'', 'text','list="schoollist"')}<div data-cls></div></div><datalist id="schoollist">${(S.settings.schools||[]).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <div class="fr3">${inp('parent_name','Parent / guardian', s.parent_name||'')}${inp('parent_phone','Parent cell', s.parent_phone||'', 'tel')}${inp('parent_email','Parent email', s.parent_email||'', 'email')}</div>
+    <div class="payerbox">${sel('payer','Who pays?', [['parent','Parent / guardian — student is under 18'],['student','Student pays — adult (18+) or private drives']], s.payer || autoPayer(s.kind||'driver_ed', s.dob))}
+      <div class="small muted" data-payhint></div></div>
+    ${onboard ? chk('sms_consent','Student and payer agree to receive texts (reminders, scheduling, payments). Reply STOP to opt out.', s.sms_consent ?? true) : ''}
+    <div class="fr">${inp('prior_btw_min','Behind-the-wheel minutes before the app (transfer)', s.prior_btw_min||0, 'number','min="0"')}${inp('prior_obs_min','Observation minutes before the app (transfer or spreadsheet)', s.prior_obs_min||0, 'number','min="0"')}</div>
+    <div class="row">${chk('birth_cert','Birth certificate / proof of age', s.birth_cert)}${chk('family_10h','10 hours with family', s.family_10h)}${chk('contract_signed','School contract signed', s.contract_signed)}${chk('sign_test','Sign test passed', s.sign_test)}${chk('glasses','Wears glasses / contacts', s.glasses)}${chk('vision_ok','Vision test passed', s.vision_ok)}${chk('policy','Signed school policy on file', !!s.policy_signed_at)}${chk('night_consent','Parent consents to drives until 10 p.m.', s.night_consent)}${chk('sms_consent','Family agreed to drive texts (booking + reminders)', s.id ? s.sms_consent : (s.sms_consent ?? false))}${chk('iep','IEP / accommodations', s.iep)}</div>
+    ${s.id ? sel('status','Status', [['enrolled','Enrolled'],['incomplete','Incomplete (may resume within 6 months)'],['completed','Completed'],['withdrawn','Withdrawn']], s.status) : ''}`,
+    onOpen: async (f) => {
+      const pay = f.querySelector('[name=payer]'), hint = f.querySelector('[data-payhint]'); let touched = !!s.payer;
+      const upd = () => { const a = ageOn(f.querySelector('[name=dob]').value); const auto = autoPayer(f.querySelector('[name=kind]').value, f.querySelector('[name=dob]').value);
+        if (!touched) pay.value = auto; hint.textContent = (a !== null ? `Age ${a}. ` : '') + (pay.value === 'parent' ? 'The parent gets a payments-only login. The student schedules their own drives.' : 'The student schedules drives and pays in their own login. No parent login.'); };
+      pay.onchange = () => { touched = true; upd(); }; f.querySelector('[name=dob]').addEventListener('change', upd); f.querySelector('[name=kind]').addEventListener('change', upd); upd();
+      const cls = must(await sb.from('classes').select('id,code,start_date,status').neq('status','completed').order('start_date'));
+      if (s.class_id && !cls.find(c=>c.id===s.class_id)) cls.unshift({ id:s.class_id, code:'(current class)' });
+      f.querySelector('[data-cls]').innerHTML = sel('class_id','Class', [['','— none —']].concat(cls.map(c=>[c.id, `${c.code} · starts ${fmtD(c.start_date)}`])), s.class_id || ''); },
+    onSubmit: async (d) => {
+      const row = { kind:d.kind, first_name:d.first_name, middle_name:d.middle_name||null, last_name:d.last_name, dob:d.dob||null, phone:d.phone||null, email:d.email||null, address:d.address||null, city:d.city||null, state:(d.state||'NH').toUpperCase(), zip:d.zip||null, high_school:d.high_school||null,
+        class_id: d.kind==='private' ? null : (d.class_id||null), parent_name:d.parent_name||null, parent_phone:d.parent_phone||null, parent_email:d.parent_email||null,
+        prior_btw_min:Number(d.prior_btw_min)||0, prior_obs_min:Number(d.prior_obs_min)||0, birth_cert:!!d.birth_cert, sms_consent:!!d.sms_consent, family_10h:!!d.family_10h, contract_signed:!!d.contract_signed, sign_test:!!d.sign_test, glasses:!!d.glasses, vision_ok:!!d.vision_ok, night_consent:!!d.night_consent, iep:!!d.iep,
+        policy_signed_at: d.policy ? (s.policy_signed_at || new Date().toISOString()) : null, payer: d.payer || 'parent' };
+      if (onboard) { row.sms_consent = !!d.sms_consent; row.onboarded_at = new Date().toISOString(); row.onboarded_by = S.profile.id; }
+      if (d.status) row.status = d.status;
+      if (row.class_id && row.kind === 'driver_ed') {
+        const c = must(await sb.from('classes').select('start_date,end_date').eq('id', row.class_id).single());
+        if (row.dob && c.start_date) { const dob = new Date(row.dob+'T12:00:00'); const m15 = new Date(dob); m15.setMonth(m15.getMonth()+189); const y16 = new Date(dob); y16.setFullYear(y16.getFullYear()+16);
+          if (m15 > new Date(c.start_date+'T12:00:00') && y16 > new Date((c.end_date||c.start_date)+'T12:00:00') && !confirm('NH rule (Saf-C 3110.01): student must be 15 yrs 9 mos by the first class or turn 16 by the last class. Save anyway?')) return false; }
+        if (!s.id && !onboard && c.start_date && c.start_date < localDate() && !isAdmin()) throw new Error('This class has already started — NH does not allow enrollment after the course starts (Saf-C 3110.09). Admin can override.');
+      }
+      if (s.id) { must(await sb.from('students').update(row).eq('id', s.id)); toast('Student saved'); route(); return; }
+      const r = must(await sb.from('students').insert(row).select().single());
+      if (onboard) {
+        // tuition for the class's program, then login texts, then document photos
+        try { if (r.class_id) { const c = must(await sb.from('classes').select('course_type').eq('id', r.class_id).single()); const prog = PROGRAMS().find(p => p.key === c.course_type);
+            if (prog?.price) must(await sb.from('charges').insert({ student_id:r.id, kind:'balance', description:`Tuition — ${prog.name}`, amount:prog.price, status:'due' })); }
+          const n = must(await sb.rpc('create_student_invites', { p_student: r.id })); toast(n ? `${r.first_name} added · ${n} login text${n>1?'s':''} queued` : `${r.first_name} added — add a phone number to send login texts`, !n);
+        } catch (e) { toast(friendly(e), true); }
+        setTimeout(() => studentDocs(r, () => route()), 150); return;
+      }
+      location.hash = `#/student/${r.id}`; toast('Student saved'); route();
+    } });
+}
+
+PAGES.students = async () => {
+  const pg = shell('Students', isMgr() ? `<button class="btn p" id="ns">${ic('plus')}<span class="hide-m">New student</span></button>` : '');
+  if (isMgr()) document.getElementById('ns').onclick = () => studentForm();
+  const params = new URLSearchParams(location.hash.split('?')[1]||'');
+  const [students, prog, classes] = await Promise.all([ sb.from('students').select('*, classes(code,instructor_id)').order('last_name').then(must), progressMap(), sb.from('classes').select('id,code').neq('status','completed').order('start_date').then(must) ]);
+  pg.innerHTML = `<div class="row mb"><div class="search" style="flex:1;min-width:220px">${ic('search')}<input class="i" id="q" placeholder="Search by name, phone, parent, class…"></div>
+    <select class="i" id="fc" style="width:auto"><option value="">All classes</option><option value="_p">Private drivers</option>${classes.map(c=>`<option value="${c.id}">${esc(c.code)}</option>`).join('')}</select>
+    <select class="i" id="fs" style="width:auto"><option value="active">Active</option><option value="all">All statuses</option><option value="completed">Completed</option></select>
+    <label class="chk" style="margin:0"><input type="checkbox" id="fn" ${params.get('need')?'checked':''}> Needs drives</label></div>
+    <div class="chips mb" id="ft"></div>
+    <div class="card"><div class="bd np tw" id="sl"></div></div>`;
+  let town = '';
+  const towns = [...new Set(students.filter(s => ['enrolled','incomplete'].includes(s.status)).map(s => s.city).filter(Boolean))].sort();
+  const draw = () => {
+    const q = pg.querySelector('#q').value.toLowerCase(), fc = pg.querySelector('#fc').value, fs = pg.querySelector('#fs').value, need = pg.querySelector('#fn').checked;
+    pg.querySelector('#ft').innerHTML = `<button class="chip ${!town?'on':''}" data-t="">All towns</button>` + towns.map(t => `<button class="chip ${town===t?'on':''}" data-t="${esc(t)}"><i class="dot" style="background:${townColor(t)}"></i>${esc(t)}</button>`).join('');
+    pg.querySelectorAll('#ft [data-t]').forEach(b => b.onclick = () => { town = b.dataset.t; draw(); });
+    const list = students.filter(s => { const p = prog[s.id]||{}; if (town && s.city !== town) return false;
+      if (fs==='active' && !['enrolled','incomplete'].includes(s.status)) return false; if (fs==='completed' && s.status!=='completed') return false;
+      if (fc==='_p' && s.kind!=='private') return false; if (fc && fc!=='_p' && s.class_id!==fc) return false;
+      if (need && (s.kind!=='driver_ed' || (p.btw_min>=600 && p.obs_min>=360))) return false;
+      return !q || [sname(s), s.phone, s.parent_name, s.parent_phone, s.classes?.code, s.email].join(' ').toLowerCase().includes(q); });
+    pg.querySelector('#sl').innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Class · Instructor</th><th>Classroom</th><th>Behind wheel</th><th>Observation</th><th class="hide-m">Upcoming</th><th class="hide-m">Missed / essays</th>${isMgr()?'<th>Payment</th>':''}</tr></thead><tbody>${list.map(s => { const p = prog[s.id]||{};
+      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${s.status!=='enrolled'?`<span class="badge">${esc(s.status)}</span>`:''}<div>${townTag(s.city)}</div><div class="small muted">${esc(s.phone||'')}</div></td>
+      <td>${s.kind==='private'?'<span class="badge">Private driver</span>':esc(s.classes?.code||'—')}<div class="small muted">${esc(staffName(s.classes?.instructor_id))}</div></td>
+      <td>${s.kind==='private'?'—':bar(p.classroom_min,1800)+`<span class="small">${hrs(p.classroom_min)}</span>`}</td><td>${bar(p.btw_min, s.kind==='private'?Math.max(p.btw_min,60):600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${s.kind==='private'?'—':bar(p.obs_min,360)+`<span class="small">${hrs(p.obs_min)}</span>`}</td><td class="hide-m">${p.scheduled_count?`<span class="badge blue">${p.scheduled_count} scheduled</span>`:'<span class="muted">—</span>'}</td><td class="hide-m">${p.chapters_absent?`<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed · ${p.essays_missing?p.essays_missing+' essay'+(p.essays_missing>1?'s':'')+' due':'essays in'}</span>`:'<span class="muted">—</span>'}</td>${isMgr()?`<td>${payBadge(s.id)||'<span class="muted">—</span>'}</td>`:''}</tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students match.</div>';
+  };
+  ['q','fc','fs','fn'].forEach(k => pg.querySelector('#'+k).addEventListener('input', draw)); draw();
+};
+
+PAGES.student = async (id, tab='overview') => {
+  const s = must(await sb.from('students').select('*, classes(id,code,instructor_id,start_date,end_date)').eq('id', id).single());
+  const pg = shell(sname(s), isStaff() ? `<button class="btn" id="rpay">${ic('dollar')}<span class="hide-m">Record payment</span></button><button class="btn" id="es">Edit</button><button class="btn p" id="sd">${ic('plus')}<span class="hide-m">Drive</span></button>` : `<button class="btn p" id="sd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
+  if (isStaff()) { document.getElementById('es').onclick = () => studentForm(s); document.getElementById('rpay').onclick = () => recordPayment(id, sname(s)); }
+  document.getElementById('sd').onclick = () => lessonForm({ studentId: id });
+  const prog = (await progressMap())[id] || {};
+  await loadForf();
+  const classInstr = s.classes?.instructor_id;
+  const tabs = [['overview','Overview'],['drives','Drives'],['notes','Internal notes'],['messages','Messages']].concat(isStaff()?[['billing','Billing'],['logins','Logins'],['complete','Completion']]:[]);
+  const locked = s.locked_at && !(s.unlocked_until && new Date(s.unlocked_until) > new Date());
+  const lockBar = s.locked_at ? `<div class="locked">${ic('lock')}<div class="small">${locked ? `<b>Graduated ${fmtD(s.locked_at)} — this record is read-only.</b> It's kept for ${S.settings.records_retention_years||5} years for the state.` : `<b>Correction open until ${fmtT(s.unlocked_until)}.</b> Reason: ${esc(s.unlock_reason||'')}`}</div><span class="sp"></span>${locked && isAdmin() ? '<button class="btn sm" id="unl">Correct record</button>' : ''}</div>` : '';
+  pg.innerHTML = `${lockBar}${forfFlag(id) && tab!=='drives' ? `<div class="note warn"><div><b>Forfeit fee unpaid — ${money(S.forf[id])}</b><div class="small">Collect payment before booking the next drive. A parent can pay in the app${isMgr()?', or record it with “Record payment”':''}.</div></div></div>` : ''}<div class="row mb small">${s.kind==='private'?'<span class="badge">Private driver</span>':`<a class="badge blue" href="#/class/${s.class_id}">${esc(s.classes?.code||'No class')}</a>`}<span>Classroom instructor: <b>${esc(staffName(classInstr))}</b></span><span class="badge ${s.status==='completed'?'green':''}">${esc(s.status)}</span>${payBadge(s.id, true)}
+    ${isInstr() && classInstr && classInstr !== S.profile.id ? `<a class="btn sm" href="#/messages/dm/${classInstr}">Message ${esc(staffName(classInstr))}</a>`:''}</div>
+    <div class="tabs">${tabs.map(([k,l]) => `<a href="#/student/${id}/${k}" class="${tab===k?'on':''}">${l}</a>`).join('')}</div><div id="st"></div>`;
+  const el = pg.querySelector('#st');
+  const ub = pg.querySelector('#unl'); if (ub) ub.onclick = () => modal({ title:'Correct a graduated record', submit:'Open correction (30 min)',
+    body:`<p class="small">Graduated records are locked for the state. Opening a correction lets you fix this student's record for 30 minutes. Your name and reason are kept permanently in the audit log.</p>${txt('reason','Reason for the correction','', 'required rows="3" placeholder="Green card printed with misspelled middle name"')}`,
+    onSubmit: async (d) => { must(await sb.rpc('admin_unlock', { p_student: id, p_reason: d.reason })); toast('Correction open for 30 minutes'); route(); } });
+
+  if (tab === 'overview') {
+    await loadOutline();
+    const [marks, forf] = await Promise.all([ sb.from('chapter_marks').select('*').eq('student_id', id).then(must),
+      sb.from('lessons').select('id,starts_at,ends_at,cancel_reason,instructor_id').eq('student_id', id).eq('status','forfeit').order('starts_at', { ascending:false }).then(must) ]);
+    el.innerHTML = `<div class="grid g3 mb">
+      ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Classroom</div><div class="v">${hrs(prog.classroom_min)}<span class="small muted"> / 30h</span></div>${bar(prog.classroom_min,1800)}</div>`:''}
+      <div class="card stat"><div class="l">Behind the wheel</div><div class="v">${hrs(prog.btw_min)}${s.kind==='driver_ed'?'<span class="small muted"> / 10h</span>':''}</div>${s.kind==='driver_ed'?bar(prog.btw_min,600):''}<div class="s">${prog.first_drive?`First drive ${fmtD(prog.first_drive)} · earliest finish ${fmtD(addDays(prog.first_drive,35))}`:'No drives yet'}</div></div>
+      ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Observation</div><div class="v">${hrs(prog.obs_min)}<span class="small muted"> / 6h</span></div>${bar(prog.obs_min,360)}</div>`:''}</div>
+      ${prog.chapters_absent ? `<div class="alert ${prog.essays_missing?'red':''}"><span>Missed ${prog.chapters_absent} chapter${prog.chapters_absent>1?'s':''} · ${prog.essays_missing ? `<b>${prog.essays_missing} essay${prog.essays_missing>1?'s':''} still due</b> — the course can't be completed until every essay is in.` : 'all make-up essays received.'} NH allows at most 4 hours (2 classes) of absence.</span></div>`:''}
+      ${prog.btw_week_3h_count > 1 ? `<div class="alert red">This student has ${prog.btw_week_3h_count} weeks with 3+ drive hours — NH allows that only once (Saf-C 3110.06(d)).</div>`:''}
+      <div class="grid g2"><div class="card"><div class="hd"><h3>Contact</h3></div><div class="bd small">
+        <p><b>Student:</b> ${esc(s.phone||'—')} · ${esc(s.email||'—')}<br><b>DOB:</b> ${fmtD(s.dob)} · <b>School:</b> ${esc(s.high_school||'—')}<br><b>Address:</b> ${esc([s.address,s.city].filter(Boolean).join(', ')||'—')}</p>
+        <p><b>Parent:</b> ${esc(s.parent_name||'—')}<br>${esc(s.parent_phone||'')} ${esc(s.parent_email||'')}</p></div></div>
+      <div class="card"><div class="hd"><h3>First-night checklist</h3><span class="sp"></span>${isMgr()?payBadge(s.id):''}</div><div class="bd">${checklistHtml(s, true)}
+        <div class="row small mt muted">${[['Vision test', s.vision_ok],['Night drives until 10 p.m.', s.night_consent],['IEP', s.iep]].map(([l,v])=>`<span class="badge ${v?'green':''}">${v?'✓':'—'} ${l}</span>`).join('')}</div></div></div></div>
+      ${s.kind==='driver_ed' ? `<div class="card mt"><div class="hd"><h3>Classes & essays</h3><span class="small muted">Tap a red box to enter the make-up essay</span></div><div class="bd" id="chs"></div></div>`:''}
+      <div class="card mt"><div class="hd"><h3>Forfeited drives</h3><span class="badge ${forf.length?'red':''}">${forf.length}</span></div><div class="bd np">${forf.length ? `<table class="t stack"><thead><tr><th>Drive</th><th>Instructor</th><th>Reason</th></tr></thead><tbody>${forf.map(l=>`<tr><td>${fmtDT(l.starts_at)}</td><td>${esc((l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name || '')))}</td><td class="small">${esc(l.cancel_reason||'Cancelled under 24 hours / no-show')}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No forfeits — nice.</div>'}</div></div>`;
+    bindChecklist(el, s);
+    if (s.kind==='driver_ed') { const cs = chapterStrip(s, marks, true, () => route()); el.querySelector('#chs').innerHTML = cs.html; cs.bind(el.querySelector('#chs')); }
+  }
+
+  if (tab === 'drives') {
+    const ls = must(await sb.from('lessons').select(LESSON_SEL).or(`student_id.eq.${id},observer_id.eq.${id}`).order('starts_at', { ascending:false }));
+    await loadForf();
+    const done = ls.filter(l => l.status === 'completed');
+    el.innerHTML = `${forfFlag(id) ? `<div class="note warn"><div><b>Forfeit fee unpaid — ${money(S.forf[id])}</b><div class="small">No new drives can be booked until a parent pays it in the app (or the office records the payment).</div></div></div>` : ''}
+      <div class="card"><div class="hd"><h3>Drive log</h3><span class="small muted">${done.filter(l=>l.student_id===id).length} drives · ${done.filter(l=>l.observer_id===id).length} observations</span><span class="sp"></span><span class="small muted">Only staff can see lesson details</span></div>
+      <div class="bd np tw">${ls.length ? `<table class="t stack tbl"><thead><tr><th>Date</th><th>Role</th><th>Hour</th><th>Lesson</th><th>Instructor</th><th>Needs work</th><th>Rating</th><th>Status</th><th></th></tr></thead><tbody>${ls.map(l => {
+        const past = new Date(l.ends_at) < new Date(); const can = (isMgr() || l.instructor_id === S.profile.id) && l.status === 'scheduled';
+        const st = { scheduled: past ? ['amber','Needs log'] : ['blue','Scheduled'], completed:['green','Done'], forfeit:['red','Forfeit'], cancelled:['','Cancelled'], excused:['','Excused'] }[l.status] || ['', l.status];
+        return `<tr class="${l.status==='cancelled'?'dim':''}"><td class="c-time"><b>${fmtDs(l.starts_at)}</b><div class="sub">${fmtT(l.starts_at)} · ${hrs(durMin(l.starts_at,l.ends_at))}</div></td>
+          <td>${l.student_id===id?'Driving':'Observing'}</td><td>${l.hour_no?`<b>${esc(l.hour_no)}</b>`:'—'}</td><td>${esc(lessonName(l))||'<span class="muted">—</span>'}${(l.topics||[]).length?`<div class="sub">${esc(l.topics.join(', '))}</div>`:''}</td>
+          <td>${esc((l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name || '')))}</td><td>${(l.areas||[]).length?`<span class="amber-t">${esc(l.areas.join(', '))}</span>`:'<span class="muted">—</span>'}</td><td>${esc(l.rating||'—')}</td>
+          <td><span class="st ${st[0]}">${st[1]}</span></td><td class="c-act">${can ? (past ? `<button class="btn sm p" data-l="${l.id}" data-a="complete">Log drive</button>` : `<button class="btn sm" data-l="${l.id}" data-a="menu">Options</button>`) : ''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No drives yet.</div>'}</div></div>`;
+    bindDrives(el, ls);
+  }
+
+  if (tab === 'notes') {
+    const notes = must(await sb.from('lesson_notes').select('*, lessons(starts_at)').eq('student_id', id).order('created_at', { ascending:false }));
+    const canWrite = ['developer','admin','instructor'].includes(S.profile.role);
+    el.innerHTML = `<div class="alert blue small">Internal notes are visible to staff only — never to students or parents. Use them so the next instructor is ready.</div>
+      ${canWrite ? `<div class="card mb"><div class="bd"><textarea class="i" id="nb" placeholder="e.g. Nervous on highway merges; practice 101 on-ramp next time."></textarea><div class="row mt"><span class="sp"></span><button class="btn p" id="an">Add note</button></div></div></div>`:''}
+      <div class="card"><div class="bd np">${notes.length ? notes.map(n => `<div class="drv"><div class="avatar">${initials(staffName(n.author_id))}</div><div class="inf"><div class="b">${esc(staffName(n.author_id))} <span class="small muted">${fmtDT(n.created_at)}${n.lessons?` · drive ${fmtDs(n.lessons.starts_at)}`:''}</span></div><div style="white-space:pre-wrap">${esc(n.body)}</div></div></div>`).join('') : '<div class="empty">No notes yet.</div>'}</div></div>`;
+    if (canWrite) el.querySelector('#an').onclick = async () => { const b = el.querySelector('#nb').value.trim(); if (!b) return; try { must(await sb.from('lesson_notes').insert({ student_id:id, body:b, author_id:S.profile.id })); route(); } catch(e){ toast(friendly(e),true); } };
+  }
+
+  if (tab === 'messages') await threadView(el, { student_id: id }, `Messages are shared with ${esc(s.first_name)} and their parents.`);
+
+  if (tab === 'billing') {
+    const [ch, pm] = await Promise.all([ sb.from('charges').select('*').eq('student_id', id).order('created_at', { ascending:false }).then(must), sb.from('payments').select('*').eq('student_id', id).order('created_at', { ascending:false }).then(must) ]);
+    const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,p)=>a+Number(p.amount),0);
+    el.innerHTML = `<div class="grid g3 mb"><div class="card stat"><div class="l">Balance due</div><div class="v" style="color:${due>0?'var(--red)':'var(--green)'}">${money(Math.max(due,0))}</div>${due<0?`<div class="s">Credit ${money(-due)}</div>`:''}</div>
+      <div class="card stat"><div class="l">Charges</div><div class="v">${money(ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0))}</div></div><div class="card stat"><div class="l">Paid</div><div class="v">${money(pm.reduce((a,p)=>a+Number(p.amount),0))}</div></div></div>
+      <div class="grid g2"><div class="card"><div class="hd"><h3>Charges</h3><span class="sp"></span><button class="btn sm p" id="ac">${ic('plus')}Add charge</button></div><div class="bd np">${ch.length?`<table class="t">${ch.map(c=>`<tr><td>${esc(c.description||c.kind)}<div class="small muted">${fmtD(c.created_at)} · ${esc(c.kind)}</div></td><td>${c.status==='waived'?`<s>${money(c.amount)}</s> <span class="badge">Waived</span><div class="small muted">${esc(c.waived_reason||'')}</div>`:money(c.amount)}</td><td style="text-align:right">${c.status!=='waived'?`<button class="btn sm" data-w="${c.id}">Waive</button>`:''}</td></tr>`).join('')}</table>`:'<div class="empty">No charges.</div>'}</div></div>
+      <div class="card"><div class="hd"><h3>Payments</h3><span class="sp"></span><button class="btn sm p" id="ap">${ic('plus')}Record payment</button></div><div class="bd np">${pm.length?`<table class="t">${pm.map(p=>`<tr><td>${money(p.amount)}${Number(p.fee)?`<div class="small muted">+ ${money(p.fee)} card fee</div>`:''}<div class="small muted">${fmtD(p.created_at)}</div></td><td><span class="badge">${esc(p.method)}</span></td><td class="small">${esc(p.reference||'')}</td></tr>`).join('')}</table>`:'<div class="empty">No payments.</div>'}</div></div></div>
+      <div class="small muted mt">Online card payments (Square) for parents will be connected in a later phase.</div>`;
+    el.querySelector('#ac').onclick = () => modal({ title:'Add charge', body:`${sel('kind','Type', [['deposit','Deposit'],['balance','Course balance'],['private_drive','Private drives'],['forfeit','Forfeit'],['other','Other']])}${inp('amount','Amount ($)','', 'number','required step="0.01" min="0"')}${inp('description','Description','')}`,
+      onSubmit: async (d) => { must(await sb.from('charges').insert({ student_id:id, kind:d.kind, amount:Number(d.amount), description:d.description||null })); route(); } });
+    el.querySelector('#ap').onclick = () => recordPayment(id, sname(s));
+    el.querySelectorAll('[data-w]').forEach(b => b.onclick = () => modal({ title:'Waive charge', danger:true, submit:'Waive', body: txt('reason','Reason (saved to the record)','', 'required'),
+      onSubmit: async (d) => { must(await sb.from('charges').update({ status:'waived', waived_reason:d.reason }).eq('id', b.dataset.w)); route(); } }));
+  }
+
+  if (tab === 'logins') {
+    const links = must(await sb.from('student_users').select('relation, profiles(id, full_name, email, active)').eq('student_id', id));
+    const sinv = must(await sb.from('invites').select('*').eq('student_id', id).order('created_at', { ascending:false }));
+    el.innerHTML = `<div class="card mb"><div class="hd"><h3>Login links</h3><span class="sp"></span><button class="btn sm p" id="sl">${ic('send')}Send login links</button></div><div class="bd">${sinv.length ? inviteChips(sinv) : '<div class="small muted">Sign-ups from the website get links automatically. For students entered by hand, tap “Send login links” to text &amp; email the parent and student.</div>'}</div></div>
+    <div class="card"><div class="hd"><h3>App logins for this student</h3><span class="sp"></span><button class="btn sm" id="il">${ic('plus')}Create login manually</button></div><div class="bd np">${links.length?`<table class="t">${links.map(l=>`<tr><td class="b">${esc(l.profiles.full_name)}<div class="small muted">${esc(l.profiles.email)}</div></td><td><span class="badge blue">${ROLE_LABEL[l.relation]}</span></td><td>${l.profiles.active?'<span class="badge green">Active</span>':'<span class="badge">Off</span>'}</td><td style="text-align:right"><button class="btn sm" data-rp="${l.profiles.id}">Reset password</button> <button class="btn sm" data-ac="${l.profiles.id}" data-on="${l.profiles.active?0:1}">${l.profiles.active?'Turn off':'Turn on'}</button></td></tr>`).join('')}</table>`:'<div class="empty">No logins yet.</div>'}</div></div>
+      <div class="small muted mt">Parents with more than one student use the same email — the login is linked to each child.</div>`;
+    bindInviteCopy(el);
+    el.querySelector('#sl').onclick = async () => { try { const n = must(await sb.rpc('create_student_invites', { p_student: id })); toast(n ? `${n} login link${n>1?'s':''} created and queued to send` : 'Add a phone or email for the parent/student first', !n); route(); } catch (e) { toast(friendly(e), true); } };
+    el.querySelector('#il').onclick = () => modal({ title:'Create login', body:`${sel('relation','Login type', s.payer==='student' ? [['student','Student (pays in their own login)']] : [['parent','Parent / guardian (payments)'],['student','Student']])}
+      ${inp('full_name','Name', s.payer==='student'?sname(s):(s.parent_name||''), 'text','required')}${inp('email','Email', s.payer==='student'?(s.email||''):(s.parent_email||''), 'email','required')}${inp('phone','Phone', s.parent_phone||'', 'tel')}
+      ${inp('password','Temporary password (8+ characters — share it with them)','', 'text','minlength="8"')}<div class="small muted">Leave the password blank if this email already has a login (e.g. a parent with another student).</div>`,
+      onSubmit: async (d) => { await callFn({ action:'create_portal', student_id:id, ...d }); toast('Login created'); route(); } });
+    el.querySelectorAll('[data-rp]').forEach(b => b.onclick = () => modal({ title:'Reset password', body: inp('password','New temporary password','', 'text','required minlength="8"'), onSubmit: async (d) => { await callFn({ action:'reset_password', profile_id:b.dataset.rp, password:d.password }); toast('Password reset'); } }));
+    el.querySelectorAll('[data-ac]').forEach(b => b.onclick = async () => { try { await callFn({ action:'set_active', profile_id:b.dataset.ac, active: b.dataset.on==='1' }); route(); } catch(e) { toast(friendly(e), true); } });
+  }
+
+  if (tab === 'complete') {
+    const certs = must(await sb.from('cert_log').select('*').eq('student_id', id).order('issued_at'));
+    let fin = null, chAvg = null;
+    if (s.class_id) { const gi = must(await sb.from('grade_items').select('id,kind,max_points').eq('class_id', s.class_id));
+      const gr = gi.length ? must(await sb.from('grades').select('item_id,points').eq('student_id', id).in('item_id', gi.map(g=>g.id))) : [];
+      const sum = (kind) => { let p=0,m=0; gi.filter(g => kind==='final' ? g.kind==='final' : g.kind!=='final').forEach(g => { const x = gr.find(r => r.item_id===g.id); if (x && x.points!=null) { p+=Number(x.points); m+=Number(g.max_points); } }); return m ? Math.round(p/m*1000)/10 : null; };
+      fin = sum('final'); chAvg = sum('ch'); }
+    const P = passPct();
+    const att = prog; const items = [
+      ['All chapters attended or essay received', (att.essays_missing||0) === 0, att.chapters_absent ? `${att.chapters_absent} missed · ${att.essays_missing||0} essay(s) due` : 'none missed'],
+      ['Absences ≤ 4 hours (2 classes)', (att.chapters_absent||0) <= 4 && (att.absent_min||0) <= 240, hrs(att.absent_min)],
+      [`Chapter tests average ≥ ${P}%`, chAvg != null && chAvg >= P, chAvg == null ? 'no grades yet' : chAvg + '%'],
+      [`Final exam ≥ ${P}%`, fin != null && fin >= P, fin == null ? 'not taken' : fin + '%'],
+      ['30 hours classroom', att.classroom_min >= 1800, hrs(att.classroom_min)],
+      ['10 hours behind the wheel', att.btw_min >= 600, hrs(att.btw_min)],
+      ['6 hours observation', att.obs_min >= 360, hrs(att.obs_min)],
+      ['5+ weeks of behind-the-wheel', att.first_drive && att.last_drive && daysUntil(att.last_drive) - daysUntil(att.first_drive) >= 35, att.first_drive?`${fmtD(att.first_drive)} – ${fmtD(att.last_drive)}`:'—'] ];
+    const ready = s.kind==='driver_ed' && items.every(i => i[1]);
+    el.innerHTML = `<div class="card mb"><div class="hd"><h3>DSMV 210 — Certificate of Completion</h3></div><div class="bd">${items.map(([l,ok,v])=>`<div class="row" style="padding:4px 0"><span class="badge ${ok?'green':'red'}">${ok?'✓':'✗'}</span>${l}<span class="sp"></span><span class="small muted">${v}</span></div>`).join('')}
+      <p class="small muted">The course can't be completed until every make-up essay is in and grades are at least ${P}%.</p>
+      <div class="row mt">${s.status!=='completed'?`<button class="btn p" id="gc" ${ready?'':'disabled'}>Log certificate & graduate</button>${!ready&&isAdmin()?'<button class="btn" id="gco">Admin override</button>':''}`:`<span class="badge green">Graduated ${fmtD(s.completed_at)}</span>`}</div></div></div>
+      <div class="card"><div class="hd"><h3>Certificate numbers</h3></div><div class="bd np">${certs.length?`<table class="t">${certs.map(c=>`<tr><td class="b">${esc(c.cert_number)}</td><td>${fmtD(c.issued_at)}</td><td>${c.voided?`<span class="badge red">Voided</span> <span class="small">${esc(c.void_reason||'')}</span>`:'<span class="badge green">Valid</span>'}</td><td style="text-align:right">${!c.voided&&isAdmin()?`<button class="btn sm d" data-v="${c.id}">Void</button>`:''}</td></tr>`).join('')}</table>`:'<div class="empty">None logged.</div>'}</div></div>`;
+    const grad = () => modal({ title:'Log DSMV 210 & graduate', submit:'Graduate', body:`${inp('cert','DSMV 210 certificate number','', 'text','required')}${inp('date','Issued','' + localDate(), 'date')}<div class="small muted">Graduating will (once GHL is connected) trigger the Google review request.</div>`,
+      onSubmit: async (d) => { must(await sb.from('cert_log').insert({ student_id:id, cert_number:d.cert, issued_at:d.date })); must(await sb.from('students').update({ status:'completed', completed_at:new Date().toISOString() }).eq('id', id)); toast('Graduated 🎓'); route(); } });
+    const gc = el.querySelector('#gc'); if (gc) gc.onclick = grad; const gco = el.querySelector('#gco'); if (gco) gco.onclick = grad;
+    el.querySelectorAll('[data-v]').forEach(b => b.onclick = () => modal({ title:'Void certificate', danger:true, submit:'Void', body: txt('reason','Reason (the number stays on record)','', 'required'),
+      onSubmit: async (d) => { must(await sb.from('cert_log').update({ voided:true, void_reason:d.reason }).eq('id', b.dataset.v)); route(); } }));
+  }
+};
+
+/* ---------- users & logins ---------- */
+PAGES.users = async () => {
+  const pg = shell('Users & logins', `<a class="btn" href="#/settings">Settings</a>`);
+  const params = new URLSearchParams(location.hash.split('?')[1]||'');
+  pg.innerHTML = '<div class="empty">Loading logins…</div>';
+  const { users } = await callFn({ action:'list_users' });
+  const GROUPS = [['all','All'],['admin','Admin'],['instructor','Teachers'],['parent','Parents'],['student','Students']].concat(S.profile.role==='developer'?[['developer','Developer']]:[]);
+  let role = params.get('r') || 'all', q = '';
+  const ago = (d) => { if (!d) return 'Never signed in'; const m = Math.round((Date.now()-new Date(d))/60000); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m/60)} hr ago` : `${Math.round(m/1440)} days ago`; };
+  let audit = []; if (isAdmin()) audit = (await sb.from('audit_log').select('*').eq('table_name','users').order('at',{ascending:false}).limit(15)).data || [];
+  const LBL = { LOGIN_AS:'logged in as', RESET_PASSWORD:'reset the password of', UPDATE_USER:'edited', LOGIN_OFF:'turned off the login of', LOGIN_ON:'turned on the login of' };
+  pg.innerHTML = `<div class="row mb"><div class="search" style="flex:1;min-width:220px">${ic('search')}<input class="i" id="uq" placeholder="Search name, email, phone or student…"></div>${isAdmin()?'<a class="btn" href="#/staff">Add employee</a>':''}</div>
+    <div class="chips mb" id="ug"></div><div class="card"><div class="bd np" id="ul"></div></div>
+    <div class="small muted mt">Student, parent and private-driver logins are created from each student's page → Logins. Employees are added by Admin on the Staff page.</div>
+    ${audit.length?`<div class="card mt"><div class="hd"><h3>Recent account activity</h3></div><div class="bd np"><table class="t">${audit.map(a=>`<tr><td class="small"><b>${esc(a.data?.by||'')}</b> ${LBL[a.action]||esc(a.action)} <b>${esc(a.data?.target||'')}</b> <span class="muted">(${ROLE_LABEL[a.data?.target_role]||''})</span></td><td class="small muted" style="white-space:nowrap">${fmtDT(a.at)}</td></tr>`).join('')}</table></div></div>`:''}`;
+  const draw = () => {
+    pg.querySelector('#ug').innerHTML = GROUPS.map(([k,l]) => { const n = k==='all' ? users.length : users.filter(u=>u.role===k).length; return `<button class="chip ${role===k?'on':''}" data-g="${k}">${l} <span>${n}</span></button>`; }).join('');
+    pg.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { role = b.dataset.g; draw(); });
+    const list = users.filter(u => (role==='all' || u.role===role) && (!q || [u.full_name,u.email,u.phone,...u.students.map(sname)].join(' ').toLowerCase().includes(q)));
+    const order = ['developer','admin','instructor','parent','student'];
+    list.sort((a,b) => order.indexOf(a.role)-order.indexOf(b.role) || a.full_name.localeCompare(b.full_name));
+    pg.querySelector('#ul').innerHTML = list.length ? list.map(u => `<div class="urow ${u.active?'':'off'}">
+      <div class="avatar" style="background:${['parent','student'].includes(u.role)?'var(--ink2)':'var(--blue)'}">${initials(u.full_name)}</div>
+      <div class="uinf"><div class="row" style="gap:6px"><b>${esc(u.full_name)}</b><span class="badge blue">${ROLE_LABEL[u.role]}</span>${u.active?'':'<span class="badge">Login off</span>'}</div>
+        <div class="small muted">${esc(u.email||'')}${u.phone?' · '+esc(u.phone):''}</div>
+        ${u.students.length?`<div class="small">${u.students.map(s=>`<a href="#/student/${s.id}">${esc(sname(s))}</a>`).join(', ')}</div>`:''}
+        <div class="small muted">${ago(u.last_sign_in_at)}</div></div>
+      <div class="uact">${u.can_manage && u.active?`<button class="btn sm p" data-as="${u.id}">Log in as</button>`:''}${u.can_manage?`<button class="btn sm" data-ed="${u.id}">Edit</button><button class="btn sm" data-pw="${u.id}">Password</button>`:''}${u.can_toggle?`<button class="btn sm ${u.active?'d':''}" data-tg="${u.id}">${u.active?'Turn off':'Turn on'}</button>`:''}${u.id===S.profile.id&&!IMP()?'<button class="btn sm p" data-mypw>Change my password</button>':''}</div>
+    </div>`).join('') : '<div class="empty">No logins match.</div>';
+    const U = (id) => users.find(u => u.id === id);
+    pg.querySelectorAll('[data-as]').forEach(b => b.onclick = () => loginAs(b.dataset.as, U(b.dataset.as).full_name));
+    pg.querySelectorAll('[data-mypw]').forEach(b => b.onclick = changePassword);
+    pg.querySelectorAll('[data-pw]').forEach(b => b.onclick = () => modal({ title:`New password for ${U(b.dataset.pw).full_name}`, body: inp('password','Temporary password (8+ characters — share it with them)','', 'text','required minlength="8"'),
+      onSubmit: async (d) => { await callFn({ action:'reset_password', profile_id:b.dataset.pw, password:d.password }); toast('Password updated'); } }));
+    pg.querySelectorAll('[data-tg]').forEach(b => b.onclick = async () => { const u = U(b.dataset.tg);
+      if (u.active && !confirm(`Turn off ${u.full_name}'s login? Their records are kept.`)) return;
+      try { await callFn({ action:'set_active', profile_id:u.id, active:!u.active }); u.active = !u.active; toast(u.active?'Login turned on':'Login turned off'); draw(); } catch (e) { toast(friendly(e), true); } });
+    pg.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => { const u = U(b.dataset.ed); const portal = ['parent','student'].includes(u.role);
+      const roles = portal ? [['parent','Parent'],['student','Student']] : (isAdmin() ? [['instructor','Teacher'],['admin','Admin']] : [[u.role, ROLE_LABEL[u.role]]]);
+      modal({ title:`Edit ${u.full_name}`, body:`${inp('full_name','Name', u.full_name, 'text','required')}<div class="fr">${inp('email','Email (their login)', u.email||'', 'email','required')}${inp('phone','Phone', u.phone||'', 'tel')}</div>${sel('role','Role', roles, u.role)}`,
+        onSubmit: async (d) => { await callFn({ action:'update_user', profile_id:u.id, ...d }); Object.assign(u, d); toast('Saved'); draw(); } }); });
+  };
+  pg.querySelector('#uq').addEventListener('input', (e) => { q = e.target.value.toLowerCase(); draw(); });
+  draw();
+};
+
+/* ---------- record a payment (office/admin) ---------- */
+function recordPayment(studentId, name) {
+  modal({ title: `Record payment${name ? ' — ' + name : ''}`, submit:'Record payment', body:`<div class="fr">${inp('amount','Amount received ($)','', 'number','required step="0.01" min="0.01" inputmode="decimal"')}
+      ${sel('method','Paid by', [['venmo',`Venmo (${S.settings.venmo_handle||''})`],['cash','Cash'],['check','Check']].concat(isMgr() ? [['square','Card (Square, in person)'],['other','Other']] : []), 'venmo')}</div>
+      ${inp('reference','Reference (Venmo name / check # / note)','')}
+      <div class="small muted">Venmo, cash and check have no card fee. The payer gets a receipt by text, and the balance updates right away.</div>`,
+    onSubmit: async (d) => { const amt = Number(d.amount); if (!(amt > 0)) throw new Error('Enter the amount received.');
+      must(await sb.from('payments').insert({ student_id:studentId, amount:amt, method:d.method, reference:d.reference||null, recorded_by:S.profile.id })); toast(`${money(amt)} recorded`); route(); } });
+}
+
+/* ---------- login invite links ---------- */
+const inviteUrl = (t) => `${location.origin}${location.pathname.replace(/[^/]*$/, '')}app.html#/join/${t}`;
+function inviteChips(list) {
+  if (!list.length) return '<div class="small muted">No login links (no phone or email given).</div>';
+  return `<div class="invs">${list.map(i => `<div class="inv"><span class="badge ${i.claimed_at?'green':'amber'}">${i.claimed_at?'✓ Login created':'Link ready'}</span><b>${ROLE_LABEL[i.relation]}</b><span class="muted">${esc(i.full_name||'')}${i.phone?' · '+esc(i.phone):''}${i.email?' · '+esc(i.email):''}</span>${i.claimed_at?'':`<button class="btn sm" data-cp="${i.token}">Copy link</button>`}</div>`).join('')}
+    <div class="small muted">Text &amp; email with the login link are queued and go out automatically once messaging is connected.</div></div>`;
+}
+function bindInviteCopy(root) { root.querySelectorAll('[data-cp]').forEach(b => b.onclick = async () => { const u = inviteUrl(b.dataset.cp);
+  try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch (e) { prompt('Copy this link:', u); } }); }
+
+/* ---------- website sign-ups ---------- */
+/* ---------- import from spreadsheets ---------- */
+const loadScript = (src) => new Promise((ok, bad) => { if (document.querySelector(`script[src="${src}"]`)) return ok(); const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = () => bad(new Error('Could not load ' + src)); document.head.appendChild(el); });
+PAGES.import = async () => {
+  const pg = shell('Import from spreadsheets');
+  pg.innerHTML = '<div class="empty">Loading the importer…</div>';
+  await Promise.all([loadScript('vendor/xlsx.mini.min.js'), loadScript('importers.js?v=2')]);
+  const I = window.Importers, today = localDate();
+  let files = [], res = null, picked = new Set();
+  const cutoff = addDays(today, -120);
+  const draw = () => {
+    const sum = res ? I.summarize(I.toPayload(res, [...picked], { today })) : null;
+    const pay = res ? I.toPayload(res, [...picked], { today }) : null;
+    const staffFirst = new Set(S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role)).map(p => p.full_name.split(' ')[0].toLowerCase()));
+    const missingStaff = pay ? [...new Set(pay.students.flatMap(st => (st.lessons || []).map(l => l.instructor)).concat(pay.classes.map(c => c.instructor)).filter(Boolean))].filter(n => !staffFirst.has(n.split(' ')[0].toLowerCase())).sort() : [];
+    const TYPE = { gradebook:'Grades & attendance', drive_sheet:'Student drive sheet', student_form:'Student info form', weekly_schedule:'Weekly schedule', unknown:'Not recognized' };
+    pg.innerHTML = `
+      <div class="alert blue">${ic('file')}<div><b>Move the school's spreadsheets into the app.</b> Add any of these files: the <b>grade &amp; attendance workbook</b>, <b>student drive sheets</b>, <b>student info form responses</b>, and <b>weekly schedules</b>. From Google Sheets use <i>File → Download → Microsoft Excel (.xlsx)</i>. Nothing is saved until you press Import, and importing the same files again updates records instead of duplicating them.</div></div>
+      <div class="card mb"><div class="bd"><label class="drop" id="drop"><input type="file" id="fi" multiple accept=".xlsx,.xls,.xlsm,.csv" hidden>
+        <b>${files.length ? 'Add more files' : 'Choose spreadsheet files'}</b><span class="small muted">or drag them here — you can add as many as you like</span></label>
+        ${files.length ? `<table class="t tbl mt"><thead><tr><th>File</th><th>Type</th></tr></thead><tbody>${files.map(f => `<tr><td>${esc(f.name)}</td><td><span class="badge ${f.type==='unknown'?'red':''}">${TYPE[f.type]||f.type}</span></td></tr>`).join('')}</tbody></table>` : ''}</div></div>
+      ${res ? `
+      <div class="card mb"><div class="hd"><h3>Classes found</h3><span class="sp"></span><span class="small muted">Checked = running now, upcoming, or ended in the last 4 months</span></div>
+        <div class="bd np tw">${res.classes.length ? `<table class="t tbl"><thead><tr><th style="width:36px"><input type="checkbox" id="pall" ${picked.size===res.classes.length?'checked':''}></th><th>Class</th><th>Classroom</th><th>Program</th><th>Dates</th><th>Students</th></tr></thead><tbody>${res.classes.map(c => `<tr>
+          <td><input type="checkbox" data-pc="${esc(c.code)}" ${picked.has(c.code)?'checked':''}></td><td class="b">${esc(c.code)}</td><td>${esc(c.location||'—')}</td><td>${esc(c.course_type==='private'?'Private':progName(c.course_type))}</td>
+          <td class="small">${fmtDs(c.start_date)} – ${fmtDs(c.end_date)}${c.end_date < today ? ' <span class="muted">(ended)</span>' : c.start_date > today ? ' <span class="muted">(upcoming)</span>' : ' <span class="st green">running</span>'}</td><td>${c.students.length}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No classes found — add the grade &amp; attendance workbook.</div>'}</div></div>
+      <div class="grid g4 stats mb">${[['Classes', sum.classes], ['Students', sum.students], ['Attendance marks', sum.marks], ['Test scores', sum.grades], ['Drives', sum.lessons], ['Students with address', sum.with_address], ['Vehicles', sum.vehicles], ['Marked NOT paid', sum.unpaid]].map(([l, v]) => `<div class="card stat"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('')}</div>
+      ${missingStaff.length ? `<div class="alert amber"><div><b>Instructors not in the app yet:</b> ${missingStaff.map(esc).join(', ')}. Their past drives keep their name, and payroll isn't affected. Add them on the <a href="#/staff">Staff</a> page; a new import will then link future records to them.</div></div>` : ''}
+      ${(pay.warnings.length || res.used.length) ? `<details class="card mb"><summary class="hd" style="cursor:pointer"><h3>Notes from the import (${pay.warnings.length})</h3></summary><div class="bd small"><ul class="ul">${pay.warnings.concat(res.used).map(w => `<li>${esc(w)}</li>`).join('')}</ul></div></details>` : ''}
+      <div class="card mb"><div class="bd small">
+        <b>What happens to each record</b>
+        <ul class="ul"><li>Classes, class dates, students, chapter attendance and test scores come from the grade &amp; attendance workbook.</li>
+        <li>Address, date of birth, phone and email come from the student info forms and drive sheets. Students still missing them are easy to find on the Students page.</li>
+        <li>Completed drives come from each student's drive sheet. They don't send texts and don't count toward this week's payroll.</li>
+        <li>Students marked <b>PAID</b> get their tuition recorded as paid. For students <b>not</b> marked paid, nothing is charged: the student gets a note so the office can enter the real balance.</li>
+        <li>Observation minutes from the drive sheet are added to the student's observation total.</li></ul></div></div>
+      <div class="row"><span class="sp"></span><button class="btn p" id="go" ${picked.size?'':'disabled'}>Import ${picked.size} class${picked.size===1?'':'es'}</button></div>
+      <div id="prog"></div>` : ''}`;
+    const fi = pg.querySelector('#fi'), drop = pg.querySelector('#drop');
+    fi.onchange = () => addFiles(fi.files);
+    drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('on'); }; drop.ondragleave = () => drop.classList.remove('on');
+    drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('on'); addFiles(e.dataTransfer.files); };
+    pg.querySelectorAll('[data-pc]').forEach(b => b.onchange = () => { b.checked ? picked.add(b.dataset.pc) : picked.delete(b.dataset.pc); draw(); });
+    const pa = pg.querySelector('#pall'); if (pa) pa.onchange = () => { picked = pa.checked ? new Set(res.classes.map(c => c.code)) : new Set(); draw(); };
+    const go = pg.querySelector('#go'); if (go) go.onclick = () => runImport(pay);
+  };
+  const addFiles = async (list) => {
+    const arr = [...list]; if (!arr.length) return;
+    pg.querySelector('#drop').innerHTML = '<b>Reading files…</b>';
+    for (const f of arr) { try { const wb = XLSX.read(await f.arrayBuffer(), { type:'array', cellDates:true }); files.push({ name:f.name, wb, type: I.detect(wb, f.name) }); }
+      catch (e) { files.push({ name:f.name, wb:null, type:'unknown' }); } }
+    res = I.build(files.filter(f => f.wb), { today });
+    picked = new Set(res.classes.filter(c => c.end_date >= cutoff).map(c => c.code));
+    draw();
+  };
+  const runImport = async (pay) => {
+    if (!confirm(`Import ${pay.classes.length} classes and ${pay.students.length} students into the app?`)) return;
+    const box = pg.querySelector('#prog'), go = pg.querySelector('#go'); go.disabled = true;
+    const total = {}; const add = (r) => Object.entries(r || {}).forEach(([k, v]) => { if (typeof v === 'number') total[k] = (total[k] || 0) + v; });
+    let i = 0, failed = [];
+    for (const c of pay.classes) {
+      i++; box.innerHTML = `<div class="card mt"><div class="bd"><b>Importing ${esc(c.code)}…</b> (${i} of ${pay.classes.length})<div class="pbar mt"><span style="width:${Math.round(i / pay.classes.length * 100)}%"></span></div></div></div>`;
+      const chunk = { classes:[c], students: pay.students.filter(st => st.class_code === c.code), vehicles: i === 1 ? pay.vehicles : [] };
+      const { data, error } = await sb.rpc('import_batch', { p: chunk });
+      if (error) failed.push(`${c.code}: ${friendly(error)}`); else add(data);
+    }
+    box.innerHTML = `<div class="card mt"><div class="hd"><h3>${failed.length ? 'Import finished with problems' : 'Import complete'}</h3></div><div class="bd">
+      <div class="grid g4 stats">${[['New classes', total.classes_new||0], ['Updated classes', total.classes_updated||0], ['New students', total.students_new||0], ['Updated students', total.students_updated||0], ['Attendance marks', total.attendance||0], ['Test scores', total.grades||0], ['Drives added', total.drives||0], ['Vehicles', total.vehicles||0]].map(([l, v]) => `<div class="card stat"><div class="l">${l}</div><div class="v">${v}</div></div>`).join('')}</div>
+      ${total.drives_skipped ? `<p class="small muted">${total.drives_skipped} drives were already in the app and were left as they were.</p>` : ''}
+      ${failed.length ? `<div class="alert red mt"><div>${failed.map(esc).join('<br>')}</div></div>` : ''}
+      <div class="row mt"><a class="btn p" href="#/classes">Open classes</a><a class="btn" href="#/students">Open students</a></div></div></div>`;
+    toast(failed.length ? 'Import finished — some classes need attention' : 'Import complete');
+  };
+  draw();
+};
+
+PAGES.messages = async (kind, other) => {
+  if (!isStaff()) return portalMessages();
+  const pg = shell('Inbox', `<button class="btn" id="nm">${ic('plus')}<span class="hide-m">Message staff</span></button>`);
+  document.getElementById('nm').onclick = () => modal({ title:'Message a staff member', body: sel('to','To', S.staff.filter(p=>p.active && p.id!==S.profile.id).map(p=>[p.id, `${p.full_name} (${ROLE_LABEL[p.role]})`])), submit:'Open', onSubmit: (d) => { location.hash = `#/messages/dm/${d.to}`; } });
+  if (kind === 'dm' && other) { pg.innerHTML = `<p><a href="#/messages/chat">← Back to inbox</a></p><h3 style="margin:0 0 10px">${esc(staffName(other))}</h3><div id="tv"></div>`; return threadView(pg.querySelector('#tv'), { recipient_id: other }, 'Staff-only conversation.'); }
+  const tab = kind === 'chat' ? 'chat' : 'req';
+  pg.innerHTML = `<div class="tabs"><a href="#/messages" class="${tab==='req'?'on':''}">Drive requests${S.counts.messages?` <span class="tabn">${S.counts.messages}</span>`:''}</a><a href="#/messages/chat" class="${tab==='chat'?'on':''}">Messages</a></div><div id="ib"></div>`;
+  const el = pg.querySelector('#ib');
+  if (tab === 'req') return requestsView(el);
+  await loadForf();
+  const msgs = must(await sb.from('messages').select('*, students(first_name,last_name,city)').order('created_at', { ascending:false }).limit(300));
+  const threads = new Map();
+  msgs.forEach(m => { const k = m.student_id ? 's:'+m.student_id : 'd:'+(m.sender_id===S.profile.id?m.recipient_id:m.sender_id); if (!threads.has(k)) threads.set(k, m); });
+  el.innerHTML = `<div class="card"><div class="bd np">${threads.size ? [...threads.entries()].map(([k,m]) => { const isS = k.startsWith('s:'); const who = isS ? sname(m.students) : staffName(k.slice(2));
+    return `<a class="mrow" href="${isS?`#/student/${m.student_id}/messages`:`#/messages/dm/${k.slice(2)}`}"><div class="avatar" style="background:${isS?'var(--blue)':'var(--ink2)'}">${initials(who)}</div><div class="inf"><div class="row" style="gap:6px"><b>${esc(who)}</b>${isS?townTag(m.students?.city):'<span class="badge">Staff</span>'}${isS && S.forf?.[m.student_id] ? `<span class="st red">Forfeit unpaid ${money(S.forf[m.student_id])}</span>`:''}<span class="sp"></span><span class="small muted">${fmtDs(m.created_at)}</span></div><div class="small muted ell">${esc(m.body)}</div></div></a>`; }).join('') : '<div class="empty">No messages yet.</div>'}</div></div>`;
+};
+
+/* ---------- fleet ---------- */
+const CHECKS = [['dual_control','Dual control brake'],['passenger_mirror','Instructor mirror'],['student_driver_sign','Student driver sign'],['first_aid_kit','First-aid kit'],['inspection_current','Inspection current'],['insurance_current','Insurance current']];
+PAGES.fleet = async () => {
+  const pg = shell('Fleet', isMgr() ? `<button class="btn p" id="nv">${ic('plus')}<span class="hide-m">Add vehicle</span></button>` : '');
+  S.vehicles = must(await sb.from('vehicles').select('*').order('plate'));
+  const form = (v={}) => modal({ title: v.id?'Edit vehicle':'Add vehicle', body:`<div class="fr">${inp('plate','License plate', v.plate||'', 'text','required')}${inp('description','Vehicle', v.description||'', 'text','placeholder="2024 Ford Bronco — white"')}</div>
+    ${sel('instructor_id','Assigned instructor', [['','— unassigned —']].concat(S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)).map(p=>[p.id,p.full_name])), v.instructor_id||'')}
+    <div class="b small mb">Safety checks</div>${CHECKS.map(([k,l])=>chk(k,l,v[k])).join('')}${v.id?chk('active','In service', v.active):''}`,
+    onSubmit: async (d) => { const row = { plate:d.plate.toUpperCase(), description:d.description||null, instructor_id:d.instructor_id||null }; CHECKS.forEach(([k])=>row[k]=!!d[k]); if (v.id) row.active = !!d.active;
+      if (v.id) must(await sb.from('vehicles').update(row).eq('id', v.id)); else must(await sb.from('vehicles').insert(row)); toast('Vehicle saved'); route(); } });
+  if (isMgr()) document.getElementById('nv').onclick = () => form();
+  pg.innerHTML = `<div class="card"><div class="bd np tw">${S.vehicles.length?`<table class="t stack"><thead><tr><th>Plate</th><th>Vehicle</th><th>Instructor</th><th>Safety</th><th></th></tr></thead><tbody>${S.vehicles.map(v => { const ok = CHECKS.filter(([k])=>v[k]).length;
+    return `<tr><td class="b">${esc(v.plate)}${v.active?'':' <span class="badge">Out of service</span>'}</td><td>${esc(v.description||'')}</td><td>${esc(staffName(v.instructor_id))}</td><td><span class="badge ${ok===CHECKS.length?'green':v.dual_control?'amber':'red'}">${ok}/${CHECKS.length}</span> <span class="small muted hide-m">${CHECKS.filter(([k])=>!v[k]).map(c=>c[1]).join(', ')}</span></td><td style="text-align:right">${isMgr()?`<button class="btn sm" data-v="${v.id}">Edit</button>`:''}</td></tr>`; }).join('')}</tbody></table>`:'<div class="empty">No vehicles yet.</div>'}</div></div>
+    <div class="small muted mt">Only dual-control vehicles can be booked for driver ed drives and observation (Saf-C 3110.05).</div>`;
+  pg.querySelectorAll('[data-v]').forEach(b => b.onclick = () => form(S.vehicles.find(v => v.id === b.dataset.v)));
+};
+
+/* ---------- staff & licenses ---------- */
+PAGES.staff = async () => {
+  const pg = shell(isMgr() ? 'Staff' : 'My license', isAdmin() ? `<button class="btn p" id="ne">${ic('plus')}<span class="hide-m">Add employee</span></button>` : '');
+  const [inst, rates] = await Promise.all([ sb.from('instructors').select('*').then(must), (isMgr() ? sb.from('pay_rates').select('*') : sb.from('pay_rates').select('*').eq('profile_id', S.profile.id)).then(must) ]);
+  const I = Object.fromEntries(inst.map(i => [i.profile_id, i])); const R = Object.fromEntries(rates.map(r => [r.profile_id, r]));
+  S.staff = must(await sb.from('profiles').select('*').in('role',['developer','admin','instructor']).order('full_name')); S.staffMap = Object.fromEntries(S.staff.map(p => [p.id, p]));
+  const list = isMgr() ? S.staff : S.staff.filter(p => p.id === S.profile.id);
+  const lic = (i) => { if (!i?.license_expires) return '<span class="badge">Not entered</span>'; const d = daysUntil(i.license_expires); return `<span class="badge ${d<0?'red':d<=30?'red':d<=Number(S.settings.license_alert_days||60)?'amber':'green'}">${d<0?'Expired':'Expires'} ${fmtD(i.license_expires)}</span>`; };
+  pg.innerHTML = `${licenseHtml(await licenseAlerts(!isMgr()))}<div class="card"><div class="bd np tw"><table class="t stack"><thead><tr><th>Name</th><th>Role</th><th>Instructor certificate</th>${isAdmin()?'<th class="hide-m">Hourly rate</th>':''}<th></th></tr></thead><tbody>${list.map(p => { const i = I[p.id], r = R[p.id];
+    return `<tr><td class="b">${esc(p.full_name)}${p.active?'':' <span class="badge">Inactive</span>'}<div class="small muted">${esc(p.email||'')} ${esc(p.phone||'')}</div></td><td><span class="badge blue">${ROLE_LABEL[p.role]}</span></td>
+      <td>${p.role==='instructor'||i ? `${lic(i)}<div class="small muted">${i?`${esc(i.cert_type)} · #${esc(i.cert_number||'—')} · active ${fmtD(i.license_active_date)}`:''}</div>` : '<span class="muted">—</span>'}</td>
+      ${isAdmin()?`<td class="hide-m small">${r?`$${r.drive_hour}/h · Private $${r.private_hour||0}/h${Number(r.office_hour)?` · Office $${r.office_hour}/h`:''}`:'—'}</td>`:''}
+      <td style="text-align:right;white-space:nowrap">${isAdmin() && p.role!=='developer' ? `<button class="btn sm" data-e="${p.id}">Edit</button> ${p.id!==S.profile.id?`<button class="btn sm" data-rp="${p.id}">Password</button> <button class="btn sm ${p.active?'d':''}" data-ac="${p.id}" data-on="${p.active?0:1}">${p.active?'Remove':'Restore'}</button>`:''}`:''}</td></tr>`; }).join('')}</tbody></table></div></div>
+    <div class="small muted mt">NH standard certificates are valid 3 years from issue; provisional 2 years. Renewal can be filed no sooner than 90 days before expiration (Saf-C 3105). Alerts start ${S.settings.license_alert_days||60} days out and turn red at 30.</div>`;
+  const licFields = (i={}) => `<div class="fr">${sel('cert_type','Certificate type', [['standard','Standard (3 years)'],['provisional','Provisional (2 years)']], i.cert_type||'standard')}${inp('cert_number','Certificate #', i.cert_number||'')}</div>
+    <div class="fr">${inp('license_active_date','Date certificate became active', i.license_active_date||'', 'date')}${inp('license_expires','Expiration (auto-filled if blank)', i.license_expires||'', 'date')}</div>`;
+  const rateFields = (r={}) => !isAdmin() ? '' : `<div class="b small mb">Pay rates (Admin only)</div><div class="fr3">${inp('drive_hour','Hourly rate — classroom, drives & observation ($)', r.drive_hour ?? r.classroom_hour ?? 0, 'number','step="0.01" min="0"')}${inp('private_hour','Private drive hourly rate ($)', r.private_hour ?? 0, 'number','step="0.01" min="0"')}${inp('office_hour','Per office hour ($)', r.office_hour??0, 'number','step="0.01" min="0"')}</div>`;
+  const saveLic = async (pid, d) => { const row = { profile_id:pid, cert_type:d.cert_type, cert_number:d.cert_number||null, license_active_date:d.license_active_date||null, license_expires:d.license_expires||null }; must(await sb.from('instructors').upsert(row)); };
+  const saveRates = async (pid, d) => { if (!isAdmin()) return; const v = Number(d.drive_hour)||0; must(await sb.from('pay_rates').upsert({ profile_id:pid, classroom_hour:v, drive_hour:v, observation_hour:v, private_hour:Number(d.private_hour)||0, office_hour:Number(d.office_hour)||0, updated_at:new Date().toISOString() })); };
+  if (isAdmin()) {
+    document.getElementById('ne').onclick = () => modal({ title:'Add employee', wide:true, body:`<div class="fr">${inp('full_name','Full name','', 'text','required')}${sel('role','Role', [['instructor','Teacher'],['admin','Admin']])}</div>
+      <div class="fr">${inp('email','Email (their login)','', 'email','required')}${inp('phone','Cell','', 'tel')}</div>${inp('password','Temporary password (8+ characters — share it with them)','', 'text','required minlength="8"')}
+      <div data-lic><div class="b small mb">Driver ed instructor certificate</div>${licFields()}</div>${rateFields()}`,
+      onOpen: (f) => { const r = f.querySelector('[name=role]'); const t = () => f.querySelector('[data-lic]').style.display = r.value==='admin'?'none':''; r.onchange = t; },
+      onSubmit: async (d) => { const res = await callFn({ action:'create_staff', ...d }); if (d.role !== 'admin' && (d.license_active_date || d.cert_number)) await saveLic(res.id, d); await saveRates(res.id, d); toast('Employee added'); route(); } });
+    pg.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { const p = S.staffMap[b.dataset.e]; modal({ title:`Edit ${p.full_name}`, wide:true,
+      body:`<div class="fr">${inp('full_name','Full name', p.full_name, 'text','required')}${inp('phone','Cell', p.phone||'', 'tel')}</div>${p.id!==S.profile.id?sel('role','Role', [['instructor','Teacher'],['admin','Admin']], p.role):''}
+        <div class="b small mb">Driver ed instructor certificate</div>${licFields(I[p.id])}${rateFields(R[p.id])}`,
+      onSubmit: async (d) => { const upd = { full_name:d.full_name, phone:d.phone||null }; if (d.role) upd.role = d.role; must(await sb.from('profiles').update(upd).eq('id', p.id));
+        if (d.license_active_date || d.cert_number || I[p.id]) await saveLic(p.id, d); await saveRates(p.id, d); toast('Saved'); route(); } }); });
+    pg.querySelectorAll('[data-rp]').forEach(b => b.onclick = () => modal({ title:'Set a new temporary password', body: inp('password','New password','', 'text','required minlength="8"'), onSubmit: async (d) => { await callFn({ action:'reset_password', profile_id:b.dataset.rp, password:d.password }); toast('Password updated'); } }));
+    pg.querySelectorAll('[data-ac]').forEach(b => b.onclick = async () => { const on = b.dataset.on === '1';
+      if (!on && !confirm(`Remove ${staffName(b.dataset.ac)}? Their login is turned off; their past drives, attendance and pay records are kept (5-year retention).`)) return;
+      try { await callFn({ action:'set_active', profile_id:b.dataset.ac, active:on }); toast(on?'Restored':'Removed'); route(); } catch(e) { toast(friendly(e), true); } });
+  }
+};
+
+/* ---------- payroll ---------- */
+PAGES.payroll = async () => {
+  const params = new URLSearchParams(location.hash.split('?')[1]||'');
+  const monday = mondayOf(params.get('w') || localDate()); const sunday = addDays(monday,6);
+  const pg = shell(isMgr() ? 'Payroll' : 'My pay', isMgr() ? `<button class="btn" id="csv">Export CSV</button><button class="btn p" id="mi">${ic('plus')}<span class="hide-m">Misc. pay</span></button>` : '');
+  const from = toISO(monday,'00:00'), to = toISO(addDays(monday,7),'00:00');
+  let lq = sb.from('lessons').select('instructor_id,starts_at,ends_at,status,observer_id,kind').gte('starts_at', from).lt('starts_at', to).in('status',['completed','forfeit']);
+  let cq = sb.from('class_sessions').select('*, classes(instructor_id,code)').gte('date', monday).lte('date', sunday);
+  let pq = sb.from('pay_items').select('*').gte('date', monday).lte('date', sunday);
+  let rq = sb.from('pay_rates').select('*');
+  if (!isMgr()) { lq = lq.eq('instructor_id', S.profile.id); pq = pq.eq('profile_id', S.profile.id); rq = rq.eq('profile_id', S.profile.id); }
+  const [ls, cs, pi, rates] = await Promise.all([lq.then(must), cq.then(must), pq.then(must), rq.then(must)]);
+  const R = Object.fromEntries(rates.map(r => [r.profile_id, r]));
+  const people = (isMgr() ? S.staff.filter(p => p.active || ls.some(l=>l.instructor_id===p.id)) : [S.profile]);
+  const rows = people.map(p => { const r = R[p.id] || {};
+    const mine = ls.filter(l => l.instructor_id === p.id);
+    const drive = mine.filter(l=>l.status==='completed' && l.kind!=='private').reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0);
+    const priv = mine.filter(l=>l.status==='completed' && l.kind==='private').reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0);
+    const obs = mine.filter(l=>l.status==='completed' && l.observer_id).reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0);
+    const forf = mine.filter(l=>l.status==='forfeit' && l.kind!=='private').reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0);
+    const pforf = mine.filter(l=>l.status==='forfeit' && l.kind==='private').reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0);
+    const cls = cs.filter(s => s.date <= localDate() && (s.taught_by || s.classes?.instructor_id) === p.id).reduce((a,s)=>a+sessMin(s),0);
+    const misc = pi.filter(x => x.profile_id === p.id).reduce((a,x)=>a+Number(x.amount),0);
+    const rate = Number(r.drive_hour || r.classroom_hour || 0);
+    const prate = Number(r.private_hour || 0);
+    const total = (cls + drive + obs + forf)/60*rate + (priv + pforf)/60*prate + misc;
+    const hours = cls + drive + obs + forf + priv + pforf;
+    return { p, rate, prate, cls, drive, obs, forf: forf + pforf, sforf: forf, pforf, priv, hours, misc, total }; }).filter(r => isMgr() ? (r.cls||r.drive||r.priv||r.forf||r.misc||['instructor','admin'].includes(r.p.role)) : true);
+  const seeRate = isAdmin() || !isMgr();
+  const T = rows.reduce((a,r) => { ['cls','drive','obs','priv','forf','hours','misc','total'].forEach(k => a[k] += r[k]); return a; }, { cls:0, drive:0, obs:0, priv:0, forf:0, hours:0, misc:0, total:0 });
+  pg.innerHTML = `<div class="row mb"><button class="btn sm" id="pw">${ic('left')}</button><b>${fmtD(monday)} – ${fmtD(sunday)}</b><button class="btn sm" id="nw">${ic('right')}</button><button class="btn sm" id="tw">This week</button></div>
+    <div class="grid g4 mb stats">
+      <div class="card stat"><div class="l">Total hours</div><div class="v">${hrs(T.hours)}</div><div class="s">${rows.filter(r=>r.hours).length} people worked</div></div>
+      <div class="card stat"><div class="l">Classroom</div><div class="v">${hrs(T.cls)}</div></div>
+      <div class="card stat"><div class="l">Drives + observation</div><div class="v">${hrs(T.drive + T.obs + T.priv)}</div><div class="s">${hrs(T.drive)} driver ed · ${hrs(T.obs)} observing · ${hrs(T.priv)} private</div></div>
+      ${seeRate ? `<div class="card stat"><div class="l">Payroll this week</div><div class="v">${money(T.total)}</div><div class="s">incl. ${money(T.misc)} misc.</div></div>` : `<div class="card stat"><div class="l">Forfeits</div><div class="v">${hrs(T.forf)}</div></div>`}</div>
+    <div class="card"><div class="bd np tw"><table class="t stack pay"><thead><tr><th>Staff</th>${seeRate?'<th>Rate</th><th>Private rate</th>':''}<th>Classroom</th><th>Drives</th><th>Observing</th><th>Private</th><th>Forfeits</th><th>Total hours</th><th>Misc.</th>${seeRate?'<th>Total pay</th>':''}</tr></thead><tbody>${rows.map(r => `<tr><td class="b">${esc(r.p.full_name)}<div class="small muted">${ROLE_LABEL[r.p.role]}</div></td>
+      ${seeRate ? ['rate','prate'].map(k => `<td>${isAdmin() ? `<span class="rate-in">$<input class="i" type="number" min="0" step="0.25" data-${k}="${r.p.id}" value="${r[k]||''}" placeholder="0">/h</span>` : (r[k]?money(r[k])+'/h':'<span class="muted">not set</span>')}</td>`).join('') : ''}
+      <td>${hrs(r.cls)}</td><td>${hrs(r.drive)}</td><td>${hrs(r.obs)}</td><td>${hrs(r.priv)}</td><td>${hrs(r.forf)}</td><td class="b">${hrs(r.hours)}</td><td>${money(r.misc)}</td>${seeRate?`<td class="b" data-tot="${r.p.id}">${money(r.total)}</td>`:''}</tr>`).join('')}
+      <tr class="tot"><td class="b">Total</td>${seeRate?'<td></td><td></td>':''}<td class="b">${hrs(T.cls)}</td><td class="b">${hrs(T.drive)}</td><td class="b">${hrs(T.obs)}</td><td class="b">${hrs(T.priv)}</td><td class="b">${hrs(T.forf)}</td><td class="b">${hrs(T.hours)}</td><td class="b">${money(T.misc)}</td>${seeRate?`<td class="b" id="gtot">${money(T.total)}</td>`:''}</tr></tbody></table></div></div>
+    <div class="small muted mt">Each person has an hourly rate, paid the same for classroom, drive, observation and forfeit hours, plus a separate rate for private drives. Total pay = (classroom + drives + observation + forfeits) × hourly rate + private-drive hours × private rate + misc. Classroom counts classes actually taught — a substitute gets those hours.${isAdmin() ? ' Edit a rate right in the table; it saves automatically. Only Admin can see rates.' : isMgr() ? ' Hourly rates and pay totals are visible to Admin only.' : ''}</div>
+    ${pi.length?`<div class="card mt"><div class="hd"><h3>Misc. pay this week</h3></div><div class="bd np"><table class="t">${pi.map(x=>`<tr><td>${esc(staffName(x.profile_id))}</td><td>${fmtD(x.date)}</td><td>${esc(x.description)}</td><td class="b">${money(x.amount)}</td></tr>`).join('')}</table></div></div>`:''}`;
+  pg.querySelectorAll('[data-rate],[data-prate]').forEach(i => i.onchange = async () => {
+    const isP = 'prate' in i.dataset, pid = isP ? i.dataset.prate : i.dataset.rate, v = Math.max(0, Number(i.value) || 0); const row = rows.find(r => r.p.id === pid);
+    const upd = isP ? { private_hour: v } : { drive_hour: v, classroom_hour: v, observation_hour: v };
+    try { must(await sb.from('pay_rates').upsert({ profile_id: pid, ...upd, updated_at: new Date().toISOString() }));
+      if (isP) row.prate = v; else row.rate = v; row.total = (row.cls + row.drive + row.obs + row.sforf)/60*row.rate + (row.priv + row.pforf)/60*row.prate + row.misc; pg.querySelector(`[data-tot="${pid}"]`).textContent = money(row.total);
+      pg.querySelector('#gtot').textContent = money(rows.reduce((a,r)=>a+r.total,0)); i.classList.add('saved'); setTimeout(()=>i.classList.remove('saved'),800); toast(`${row.p.full_name}: ${isP?'private ':''}${money(v)}/h saved`);
+    } catch (e) { toast(friendly(e), true); } });
+  const go = (w) => location.hash = `#/payroll?w=${w}`;
+  pg.querySelector('#pw').onclick = () => go(addDays(monday,-7)); pg.querySelector('#nw').onclick = () => go(addDays(monday,7)); pg.querySelector('#tw').onclick = () => go(localDate());
+  if (isMgr()) {
+    document.getElementById('mi').onclick = () => modal({ title:'Add misc. pay', body:`${sel('profile_id','Staff member', S.staff.filter(p=>p.active).map(p=>[p.id,p.full_name]))}<div class="fr">${inp('date','Date', localDate(), 'date')}${inp('amount','Amount ($)','', 'number','required step="0.01"')}</div>${inp('description','Description','', 'text','required placeholder="Office hours, meeting, mileage…"')}`,
+      onSubmit: async (d) => { must(await sb.from('pay_items').insert({ profile_id:d.profile_id, date:d.date, amount:Number(d.amount), description:d.description })); route(); } });
+    document.getElementById('csv').onclick = () => { const csv = (seeRate ? [['Staff','Role','Hourly rate','Private rate','Classroom hrs','Drive hrs','Observation hrs','Private drive hrs','Forfeit hrs','Total hrs','Misc $','Total $']].concat(rows.map(r => [r.p.full_name, ROLE_LABEL[r.p.role], r.rate.toFixed(2), r.prate.toFixed(2), (r.cls/60).toFixed(2), (r.drive/60).toFixed(2), (r.obs/60).toFixed(2), (r.priv/60).toFixed(2), (r.forf/60).toFixed(2), (r.hours/60).toFixed(2), r.misc.toFixed(2), r.total.toFixed(2)]))
+      : [['Staff','Role','Classroom hrs','Drive hrs','Observation hrs','Private drive hrs','Forfeit hrs','Total hrs','Misc $']].concat(rows.map(r => [r.p.full_name, ROLE_LABEL[r.p.role], (r.cls/60).toFixed(2), (r.drive/60).toFixed(2), (r.obs/60).toFixed(2), (r.priv/60).toFixed(2), (r.forf/60).toFixed(2), (r.hours/60).toFixed(2), r.misc.toFixed(2)])))
+      .map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type:'text/csv' })); a.download = `payroll-${monday}.csv`; a.click(); };
+  }
+};
+
+/* ---------- settings ---------- */
+PAGES.settings = async () => {
+  const pg = shell('Settings');
+  const st = S.settings;
+  const profs = must(await sb.from('profiles').select('role, active'));
+  const cnt = (roles) => profs.filter(p => roles.includes(p.role) && p.active).length;
+  pg.innerHTML = `<div class="card mb"><div class="hd"><h3>Users &amp; logins</h3><span class="sp"></span><a class="btn p" href="#/users">${ic('users')}Manage users</a></div>
+    <div class="bd"><div class="grid g4 stats">${[['Admin',['admin']],['Teachers',['instructor']],['Parents',['parent']],['Students',['student']]].map(([l,r]) => `<a class="card stat" href="#/users?r=${r[0]}" style="color:inherit"><div class="l">${l}</div><div class="v">${cnt(r)}</div><div class="s">active logins</div></a>`).join('')}</div>
+    <p class="small muted" style="margin:12px 0 0">Admin holds the master key: edit any login, reset passwords, turn logins on/off and log in as any user to see exactly what they see. Every action is recorded.</p></div></div>
+    <div class="grid g2"><div class="card"><div class="hd"><h3>School policies</h3></div><div class="bd"><form id="sf">
+      ${inp('forfeit_fee','Forfeit fee ($, flat per drive) — no-show or cancel within 24 hrs', st.forfeit_fee??130, 'number')}
+      ${inp('private_drive_rate','Private drive rate per hour ($)', st.private_drive_rate??150, 'number')}
+      ${inp('card_fee_pct','Card processing fee added to online payments (%)', st.card_fee_pct??3, 'number','min="0" max="3" step="0.1"')}
+      <div class="fr">${inp('reminder_hours_first','First text reminder (hours before)', st.reminder_hours_first??48, 'number')}${inp('reminder_hours_second','Second text reminder (hours before)', st.reminder_hours_second??24, 'number')}</div>
+      ${inp('license_alert_days','Start instructor certificate alerts (days before expiration)', st.license_alert_days??60, 'number','min="30" max="90"')}
+      <div class="fr">${inp('passing_pct','Passing score for quizzes & exams (%)', st.passing_pct??75, 'number','min="50" max="100"')}${inp('max_requests_per_week','Drive requests per student per week', st.max_requests_per_week??3, 'number','min="1" max="10"')}</div>
+      ${isAdmin()?'<button class="btn p">Save</button>':'<div class="small muted">Only Admin can change school policies.</div>'}</form></div></div>
+    <div class="card"><div class="hd"><h3>Classrooms</h3></div><div class="bd np"><table class="t">${S.locations.map(l=>`<tr><td><input class="i" data-loc="${l.id}" value="${esc(l.name)}"></td><td style="width:90px"><input class="i" data-code="${l.id}" value="${esc(l.code||'')}"></td></tr>`).join('')}</table><div style="padding:12px 16px"><button class="btn p" id="sl">Save classrooms</button></div></div></div></div>
+    <div class="card mt"><div class="hd"><h3>Import from spreadsheets</h3><span class="sp"></span><a class="btn p" href="#/import">${ic('file')}Open importer</a></div><div class="bd small">Bring classes, rosters, attendance, grades, drive history and vehicles over from the school's Google Sheets or Excel files. You'll see a preview before anything is saved, and running it again never makes duplicates.</div></div>
+    <div class="card mt"><div class="hd"><h3>Programs &amp; prices</h3><span class="small muted">Shown on the public website and used for classes and sign-ups</span></div><div class="bd"><form id="pf">
+      <div class="tw"><table class="t tbl"><thead><tr><th>Program</th><th style="width:120px">Price ($)</th><th>Schedule (shown on website)</th><th>Description</th></tr></thead><tbody>${PROGRAMS().map((p, i) => `<tr>
+        <td><input class="i" name="pn_${i}" value="${esc(p.name)}" required><input type="hidden" name="pk_${i}" value="${esc(p.key)}"></td><td><input class="i" name="pp_${i}" type="number" min="0" step="1" value="${esc(p.price)}"></td>
+        <td><input class="i" name="ps_${i}" value="${esc(p.schedule||'')}"></td><td><input class="i" name="pd_${i}" value="${esc(p.detail||'')}"></td></tr>`).join('')}</tbody></table></div>
+      <div class="fr mt">${inp('deposit_amount','Deposit to hold a seat ($)', st.deposit_amount??395, 'number','min="0"')}${inp('school_email','School email (shown on website)', st.school_email||'', 'email')}</div>
+      ${txt('schools','Schools in the sign-up list (one per line)', (st.schools||[]).join('\n'), 'rows="6"')}
+      ${isAdmin()?'<button class="btn p">Save programs &amp; prices</button>':'<div class="small muted">Only Admin can change prices.</div>'}</form></div></div>
+    <div class="card mt"><div class="hd"><h3>Drive log lists</h3><span class="small muted">One item per line — these fill the drop-downs instructors use after a drive</span></div><div class="bd"><form id="lf"><div class="grid g2">
+      ${[['lesson_topics','Topics covered'],['areas_need_work','Areas that need work'],['instructor_ratings','Ratings'],['misc_activities','Misc. activities']].map(([k,l]) => txt(k, l, LIST(k).join('\n'), 'rows="7"')).join('')}</div>
+      ${isAdmin()?'<button class="btn p">Save lists</button>':''}</form></div></div>
+    <div class="card mt"><div class="hd"><h3>Course outline — Classes 1–15</h3><span class="small muted">Order is fixed; Admin can change question counts</span></div><div class="bd np tw" id="ol"></div></div>
+    ${isAdmin() ? `<div class="card mt"><div class="hd"><h3>Records (kept 5 years)</h3></div><div class="bd small">
+      <p>NH rule Saf-C 3114.05 requires every driver-education record to be kept for at least <b>5 years</b>. The app enforces this: student records, attendance, grades, drive logs, documents, green cards and payments can't be deleted until they're 5 years old — only archived. Lost or destroyed records must be reported to the DMV right away (Saf-C 3114.03).</p>
+      <p>For an extra off-site copy, download the records file once a month and keep it somewhere safe.</p>
+      <div class="row"><button class="btn" id="exp">Download student records (CSV)</button></div></div></div>` : ''}
+    <div class="card mt"><div class="hd"><h3>Text messages</h3><span class="sp"></span><a class="btn sm p" href="#/texts">Open text log</a></div><div class="bd small">Booking texts and 48 h / 24 h reminders are created automatically. Texting is <b>${S.settings.texts_live===true?'ON':'OFF'}</b>.</div></div>
+    <div class="card mt" style="display:none"><div class="hd"><h3>Text reminders (GHL — next phase)</h3></div><div class="bd small">Booked more than 48 hrs ahead → text at 48 hrs (24 hrs left to make changes) and at 24 hrs (“your instructor will pick you up…”). Booked inside 24 hrs → one confirmation text right away, no reminders.</div></div>`;
+  if (!isAdmin()) pg.querySelectorAll('#sf input, #lf textarea, #pf input, #pf textarea').forEach(i => i.disabled = true);
+  pg.querySelector('#pf').onsubmit = async (e) => { e.preventDefault(); if (!isAdmin()) return; const fd = Object.fromEntries(new FormData(e.target));
+    const programs = PROGRAMS().map((p, i) => ({ ...p, key: fd['pk_'+i], name: (fd['pn_'+i]||'').trim() || p.name, price: Number(fd['pp_'+i])||0, schedule: (fd['ps_'+i]||'').trim(), detail: (fd['pd_'+i]||'').trim() }));
+    const schools = String(fd.schools||'').split('\n').map(x => x.trim()).filter(Boolean);
+    const now = new Date().toISOString();
+    try { must(await sb.from('settings').upsert([{ key:'programs', value:programs, updated_at:now }, { key:'deposit_amount', value:Number(fd.deposit_amount)||0, updated_at:now }, { key:'school_email', value:(fd.school_email||'').trim(), updated_at:now }, { key:'schools', value:schools, updated_at:now }]));
+      Object.assign(S.settings, { programs, deposit_amount:Number(fd.deposit_amount)||0, school_email:(fd.school_email||'').trim(), schools }); toast('Saved — the website shows the new prices now'); } catch (err) { toast(friendly(err), true); } };
+  const exp = pg.querySelector('#exp'); if (exp) exp.onclick = async () => { exp.disabled = true; try {
+    const [st, prog, gc, cls, dn] = await Promise.all([ sb.from('students').select('*').order('last_name').then(must), progressMap(), sb.from('green_cards').select('student_id,cert_no,status,issued_at,void_reason').then(must),
+      sb.from('classes').select('id,code').then(must), sb.from('student_documents').select('student_id').then(must) ]);
+    const cn = Object.fromEntries(cls.map(c => [c.id, c.code])); const docs = {}; dn.forEach(d => docs[d.student_id] = (docs[d.student_id]||0) + 1);
+    const rows = [['Last','First','DOB','Address','Town','Phone','Email','Parent','Parent phone','Class','Status','Classroom hrs','Drive hrs','Observation hrs','Green card #','Issued','Voided cards','Documents on file','Created']].concat(st.map(s => { const p = prog[s.id] || {}; const g = gc.filter(x => x.student_id === s.id); const live = g.find(x => x.status === 'issued');
+      return [s.last_name, s.first_name, s.dob||'', s.address||'', s.city||'', s.phone||'', s.email||'', s.parent_name||'', s.parent_phone||'', cn[s.class_id]||'', s.status||'', ((p.classroom_min||0)/60).toFixed(1), ((p.btw_min||0)/60).toFixed(1), ((p.obs_min||0)/60).toFixed(1), live?.cert_no||'', live?.issued_at?.slice(0,10)||'', g.filter(x => x.status==='voided').map(x => x.cert_no).join(' '), docs[s.id]||0, (s.created_at||'').slice(0,10)]; }));
+    const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type:'text/csv' })); a.download = `${slug(SN())}-student-records-${localDate()}.csv`; a.click();
+  } catch (e) { toast(friendly(e), true); } exp.disabled = false; };
+  await loadOutline();
+  pg.querySelector('#ol').innerHTML = `<table class="t">${OUTLINE.map(o => `<tr><td><span class="cno">${o.class_no}</span></td><td class="b">${esc(o.label)}</td><td>${o.has_test ? `<input class="i" style="width:90px" type="number" min="1" data-q="${o.seq}" value="${o.questions||10}" ${isAdmin()?'':'disabled'}> questions` : '<span class="muted small">No test</span>'}</td></tr>`).join('')}</table>`;
+  pg.querySelectorAll('[data-q]').forEach(i => i.onchange = async () => { try { must(await sb.from('course_outline').update({ questions: Number(i.value) }).eq('seq', Number(i.dataset.q))); OUTLINE = []; toast('Saved — new gradebooks use this count'); } catch(x) { toast(friendly(x), true); } });
+  pg.querySelector('#lf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    try { for (const [k,v] of Object.entries(d)) { const arr = v.split('\n').map(x => x.trim()).filter(Boolean); must(await sb.from('settings').upsert({ key:k, value: arr, updated_at:new Date().toISOString() })); S.settings[k] = arr; } toast('Lists saved'); } catch(x) { toast(friendly(x), true); } };
+  pg.querySelector('#sf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    try { for (const [k,v] of Object.entries(d)) { must(await sb.from('settings').upsert({ key:k, value: Number(v), updated_at:new Date().toISOString() })); S.settings[k] = Number(v); } toast('Settings saved'); } catch(x) { toast(friendly(x), true); } };
+  pg.querySelector('#sl').onclick = async () => { try { for (const l of S.locations) { const name = pg.querySelector(`[data-loc="${l.id}"]`).value, code = pg.querySelector(`[data-code="${l.id}"]`).value; must(await sb.from('locations').update({ name, code }).eq('id', l.id)); }
+    S.locations = must(await sb.from('locations').select('*').order('name')); toast('Classrooms saved'); } catch(x) { toast(friendly(x), true); } };
+};
+
+/* ================= PORTAL (student / parent / private driver) ================= */
+function portalShell(title) {
+  const pg = shell(title);
+  if (S.myStudents.length > 1) { const bar = document.createElement('div'); bar.className = 'row mb'; bar.innerHTML = `<span class="small muted">Student:</span><select class="i" style="width:auto" id="cs">${S.myStudents.map(s=>`<option value="${s.id}" ${s.id===S.curStudent?.id?'selected':''}>${esc(sname(s))}</option>`).join('')}</select>`;
+    pg.before(bar); bar.querySelector('#cs').onchange = (e) => { S.curStudent = S.myStudents.find(s => s.id === e.target.value); route(); }; }
+  return pg;
+}
+const feePct = () => Number(S.settings.card_fee_pct ?? 3);
+const canPay = () => { const r = (S.rel||{})[S.curStudent?.id]; return r === 'parent' ? S.curStudent?.payer !== 'student' : r === 'student' && S.curStudent?.payer === 'student'; };
+function payBox(due) {
+  if (!canPay() || due <= 0) return '';
+  return `<div class="paybox"><div class="row"><div><div class="small muted">Remaining balance</div><div class="pb-amt">${money(due)}</div></div><span class="sp"></span>${ic('card')}</div>
+    <div class="pb-opts"><label class="pb-o"><input type="radio" name="pbo" value="full" checked><span>Pay full balance</span></label><label class="pb-o"><input type="radio" name="pbo" value="part"><span>Other amount</span></label></div>
+    <div class="pb-part" style="display:none"><input class="i" type="number" id="pbamt" min="1" step="0.01" max="${due.toFixed(2)}" placeholder="Amount ($)" inputmode="decimal"></div>
+    <div class="pb-sum"><div><span>Payment</span><b id="pbs1">${money(due)}</b></div><div><span>Card processing fee (${feePct()}%)</span><b id="pbs2">${money(due*feePct()/100)}</b></div><div class="tot"><span>Total charged to card</span><b id="pbs3">${money(due*(1+feePct()/100))}</b></div></div>
+    <button class="btn p pb-btn" id="pbgo">${ic('card')} Pay now</button>
+    <div class="pb-alt">No fee for <b>Venmo, cash or check</b> — call <a href="tel:${SP().replace(/\D/g,'')}">${escSP()}</a> to arrange.</div>
+    <div class="small muted pb-note">Secure checkout by Square.</div></div>`;
+}
+function bindPayBox(root, due, studentId) {
+  const go = root.querySelector('#pbgo'); if (!go) return;
+  const cur = () => root.querySelector('[name=pbo]:checked').value === 'part' ? (Number(root.querySelector('#pbamt').value) || 0) : due;
+  const upd = () => { const a = cur(), f = Math.round(a*feePct())/100; root.querySelector('#pbs1').textContent = money(a); root.querySelector('#pbs2').textContent = money(f); root.querySelector('#pbs3').textContent = money(a + f); };
+  root.querySelectorAll('[name=pbo]').forEach(r => r.onchange = () => { root.querySelector('.pb-part').style.display = root.querySelector('[name=pbo]:checked').value==='part' ? '' : 'none'; upd(); });
+  root.querySelector('#pbamt').addEventListener('input', upd);
+  go.onclick = () => {
+    const part = root.querySelector('[name=pbo]:checked').value === 'part';
+    const amt = part ? Number(root.querySelector('#pbamt').value) : due;
+    if (!amt || amt < 1) return toast('Enter an amount of at least $1', true);
+    if (amt > due + 0.001) return toast(`That's more than the balance (${money(due)})`, true);
+    const fee = Math.round(amt*feePct())/100;
+    modal({ title:'Confirm payment', submit:`Pay ${money(amt+fee)}`, body:`<p>Pay <b>${money(amt)}</b> toward ${esc(sname(S.curStudent))}'s account.</p>
+      <div class="pb-sum"><div><span>Payment</span><b>${money(amt)}</b></div><div><span>Card processing fee (${feePct()}%)</span><b>${money(fee)}</b></div><div class="tot"><span>Total charged to card</span><b>${money(amt+fee)}</b></div></div>
+      <p class="small muted">Prefer Venmo, cash or check (no fee)? Cancel and call ${escSP()}.</p>
+      <p class="small muted">You'll finish on Square's secure checkout page, then come back here.</p>`,
+      onSubmit: async () => { const r = await squareCheckout({ student_id: studentId, amount: amt }); location.href = r.url; return false; } });
+  };
+}
+const noStudent = (pg) => pg.innerHTML = '<div class="empty">Your login isn\'t linked to a student yet. Please contact the office.</div>';
+PAGES.home = async () => {
+  const pg = portalShell(`Hi, ${S.profile.full_name.split(' ')[0]}`); const s = S.curStudent; if (!s) return noStudent(pg);
+  if ((S.rel||{})[s.id] === 'parent') { location.hash = '#/billing'; return; }
+  await loadOutline();
+  const [prog, lessons, ch, pm, cls, staff, marks] = await Promise.all([ sb.rpc('student_progress').then(must), sb.rpc('portal_lessons').then(must),
+    canPay() ? sb.from('charges').select('*').eq('student_id', s.id).then(must) : [], canPay() ? sb.from('payments').select('*').eq('student_id', s.id).then(must) : [],
+    s.kind==='driver_ed' ? sb.rpc('portal_classes').then(must).catch(() => []) : [], sb.rpc('portal_instructors').then(must).catch(() => []),
+    s.kind==='driver_ed' ? sb.from('chapter_marks').select('outline_seq,status,essay_received,made_up').eq('student_id', s.id).then(must) : [] ]);
+  const p = prog.find(x => x.student_id === s.id) || {}; const mine = lessons.filter(l => l.student_id === s.id);
+  const next = mine.filter(l => l.status==='scheduled' && new Date(l.starts_at) > new Date());
+  const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,x)=>a+Number(x.amount),0);
+  const upc = cls.filter(c => c.student_id === s.id && c.date >= localDate()).slice(0, 4);
+  const owed = OUTLINE.filter(o => marks.some(m => m.outline_seq === o.seq && m.status === 'absent' && !m.essay_received));
+  let handouts = []; if (s.class_id) { try { handouts = must(await sb.from('class_documents').select('id,title,file_path,uploaded_at').eq('class_id', s.class_id).eq('shared_with_students', true).is('archived_at', null).order('uploaded_at', { ascending:false })); } catch (e) {} }
+  pg.innerHTML = `${owed.length ? `<div class="alert red"><span><b>Make-up essay${owed.length>1?'s':''} due:</b> ${owed.map(o=>esc(o.label)).join(', ')}. Write 500 words on each chapter and hand it to your instructor — you can't finish the course until every essay is in.</span></div>`:''}
+    <div class="grid ${s.kind==='driver_ed'?'g3':'g2'} mb">
+      ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Classroom</div><div class="v">${hrs(p.classroom_min)}<span class="small muted"> / 30h</span></div>${bar(p.classroom_min,1800)}</div>`:''}
+      <div class="card stat"><div class="l">Behind the wheel</div><div class="v">${hrs(p.btw_min)}${s.kind==='driver_ed'?'<span class="small muted"> / 10h</span>':''}</div>${s.kind==='driver_ed'?bar(p.btw_min,600):''}</div>
+      ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Observation</div><div class="v">${hrs(p.obs_min)}<span class="small muted"> / 6h</span></div>${bar(p.obs_min,360)}</div>`:(canPay()?`<div class="card stat"><div class="l">Balance</div><div class="v">${money(Math.max(due,0))}</div></div>`:'')}</div>
+    <div class="grid g2">
+      ${s.kind==='driver_ed' ? `<div class="card"><div class="hd"><h3>Upcoming classes</h3><span class="small muted">${esc(s.classes?.code||'')}</span></div><div class="bd np">${upc.length ? upc.map(c => `<div class="drv teach"><div class="tm">${fmtTime(c.start_time)}<span>${fmtDs(c.date)}</span></div><div class="inf"><div class="b"><span class="cno">${c.class_no}</span> ${esc(c.chapters||'')}</div><div class="s">📖 Read ${esc(c.chapters||'the chapter')} before ${fmtDs(c.date)} · ${esc(c.location||'')}</div></div></div>`).join('') : '<div class="empty">No more classes scheduled.</div>'}</div></div>` : ''}
+      <div class="card"><div class="hd"><h3>Upcoming drives</h3><span class="sp"></span>${canRequest()?`<a class="btn sm p" href="#/request">${ic('plus')}Request a drive</a>`:''}</div><div class="bd np">${next.length ? next.map(l=>`<div class="drv"><div class="tm">${fmtT(l.starts_at)}<span>${fmtDs(l.starts_at)}</span></div><div class="inf"><div class="b">${l.role==='observer'?'Observing':'Driving'} with ${esc(l.instructor_name)}</div><div class="s">${l.pickup?`Pickup: ${esc(l.pickup)}`:''}</div></div></div>`).join('') : '<div class="empty">No drives scheduled. Send a request — any instructor can pick it up.</div>'}</div></div>
+      ${s.kind==='driver_ed' ? `<div class="card"><div class="hd"><h3>My attendance</h3></div><div class="bd" id="chs"></div></div>` : ''}
+      ${handouts.length ? `<div class="card"><div class="hd"><h3>Class handouts</h3></div><div class="bd np">${handouts.map(h => `<div class="drv"><div class="inf"><div class="b">${ic('file')} ${esc(h.title)}</div><div class="s">${fmtDs(h.uploaded_at)}</div></div><div class="act"><button class="btn sm" data-ho="${esc(h.file_path)}">Open</button></div></div>`).join('')}</div></div>` : ''}
+      ${canPay() ? `<div class="card"><div class="hd"><h3>Account</h3></div><div class="bd">${due > 0 ? payBox(due) : `<p>Balance due: <b style="color:var(--green)">${money(0)}</b> · <a href="#/billing">Details</a></p>`}<p class="small muted">Drives cancelled within 24 hours or missed are charged a $${S.settings.forfeit_fee??130} forfeit fee (school policy).</p></div></div>` : ''}
+      <div class="card"><div class="hd"><h3>Instructors</h3></div><div class="bd np">${staff.length ? staff.map(t => `<div class="drv"><div class="avatar">${initials(stripPrefix(t.full_name))}</div><div class="inf"><div class="b">${esc(t.full_name)}</div><div class="s">${esc(t.area||'')}</div></div>${t.phone?`<div class="act"><a class="btn sm" href="tel:${String(t.phone).replace(/\D/g,'')}">Call</a><a class="btn sm" href="sms:${String(t.phone).replace(/\D/g,'')}">Text</a></div>`:''}</div>`).join('') : '<div class="empty">—</div>'}
+        <div class="small muted" style="padding:10px 16px">Office: <a href="tel:${tel(SP())}">${escSP()}</a> · Please change or cancel drives at least 24 hours ahead.</div></div></div></div>`;
+  if (s.kind==='driver_ed') { const cs = chapterStrip(s, marks, false); pg.querySelector('#chs').innerHTML = cs.html; cs.bind(pg.querySelector('#chs')); }
+  pg.querySelectorAll('[data-ho]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('class-docs', b.dataset.ho), '_blank'); } catch (e) { toast(friendly(e), true); } });
+  bindPayBox(pg, due, s.id);
+};
+PAGES.drives = async () => {
+  const pg = portalShell('My drives'); const s = S.curStudent; if (!s) return noStudent(pg);
+  const lessons = must(await sb.rpc('portal_lessons')).filter(l => l.student_id === s.id).reverse();
+  const st = { scheduled:'<span class="badge blue">Scheduled</span>', completed:'<span class="badge green">Completed</span>', forfeit:'<span class="badge red">Forfeit</span>', cancelled:'<span class="badge">Cancelled</span>', excused:'<span class="badge">Excused</span>' };
+  const pend = must(await sb.from('drive_requests').select('lesson_id,kind').eq('student_id', s.id).eq('status','open').not('lesson_id','is',null));
+  const H = (l) => (new Date(l.starts_at) - Date.now()) / 3600000;
+  const fee = Number(S.settings.forfeit_fee ?? 130);
+  const up = lessons.filter(l => l.status==='scheduled' && new Date(l.starts_at) > new Date()).reverse(), past = lessons.filter(l => !up.includes(l));
+  const stl = { scheduled:['blue','Scheduled'], completed:['green','Done'], forfeit:['red','Forfeit'], cancelled:['','Cancelled'], excused:['','Excused'] };
+  const actions = (l) => { if (!canRequest() || l.role !== 'driver') return ''; const p = pend.find(x => x.lesson_id === l.id);
+    if (p) return `<span class="st amber">${p.kind==='cancel'?'Cancel':'Change'} requested</span>`;
+    return H(l) > 24 ? `<button class="btn sm" data-ch="${l.id}">Change</button><button class="btn sm" data-cx="${l.id}">Cancel</button>`
+      : `<button class="btn sm d" data-ff="${l.id}">Can't make it</button>`; };
+  const tbl = (ls, withAct) => `<table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th><th>Type</th><th>Instructor</th><th>Pickup</th><th>Status</th>${withAct?'<th></th>':''}</tr></thead><tbody>${ls.map(l => `<tr><td class="c-time"><b>${fmtDs(l.starts_at)}</b></td><td>${fmtT(l.starts_at)} · ${hrs(durMin(l.starts_at,l.ends_at))}</td><td>${l.role==='observer'?'Observing':'Driving'}</td><td>${esc(l.instructor_name)}</td><td>${esc(l.pickup||'—')}</td><td><span class="st ${stl[l.status]?.[0]||''}">${stl[l.status]?.[1]||esc(l.status)}</span>${withAct && H(l) <= 24 ? '<div class="sub amber">Within 24 hours</div>':''}</td>${withAct?`<td class="c-act">${actions(l)}</td>`:''}</tr>`).join('')}</tbody></table>`;
+  pg.innerHTML = `${canRequest() ? `<div class="note"><div><b>Need to change or cancel?</b><div class="small">Do it here at least 24 hours before your drive. Within 24 hours, cancelling counts as a forfeit (${money(fee)} flat fee), and the fee has to be paid before your next drive can be booked.</div></div></div>` : ''}
+    <div class="card mb"><div class="hd"><h3>Upcoming</h3></div><div class="bd np tw">${up.length ? tbl(up, true) : '<div class="empty">No drives scheduled.</div>'}</div></div>
+    <div class="card"><div class="hd"><h3>Past drives</h3></div><div class="bd np tw">${past.length ? tbl(past, false) : '<div class="empty">No drives yet.</div>'}</div></div>`;
+  const req = (lid, kind) => { const l = lessons.find(x => x.id === lid);
+    modal({ title: kind==='cancel'?'Cancel this drive?':'Change this drive', submit: kind==='cancel'?'Send cancel request':'Send to instructor',
+      body:`<p><b>${fmtDT(l.starts_at)}</b> with ${esc(l.instructor_name)}</p>${kind==='change'?txt('availability','When works instead?','', 'required placeholder="Thursday after 3:30"'):''}${txt('message','Message (optional)','')}`,
+      onSubmit: async (d) => { must(await sb.from('drive_requests').insert({ student_id:s.id, lesson_id:lid, kind, availability:d.availability||null, message:d.message||null, requested_by:S.profile.id })); toast('Sent to your instructor'); route(); } }); };
+  const priv = s.kind === 'private';
+  pg.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { const l = lessons.find(x => x.id === b.dataset.ff); const f = fee;
+    modal({ title:"Can't make this drive?", danger:true, submit:`Forfeit drive (${money(f)})`,
+      body:`<p><b>${fmtDT(l.starts_at)}</b> with ${esc(l.instructor_name)}</p><div class="note warn"><div><b>This drive is less than 24 hours away.</b><div class="small">If you forfeit:</div><ul class="lk-list"><li>The drive is cancelled.</li><li>A <b>${money(f)} forfeit fee</b> is added.</li><li><b>No future drives can be scheduled until it's paid.</b></li>${priv ? '<li>You\'ll get a text with a link to pay.</li>' : '<li><b>Your parent/guardian will be notified by text</b> to pay the fee.</li>'}</ul></div></div>`,
+      onSubmit: async () => { must(await sb.rpc('student_forfeit', { p_lesson: l.id })); toast(priv ? 'Drive forfeited — we texted you a link to pay' : 'Drive forfeited — your parent was texted to pay the fee'); route(); } }); });
+  pg.querySelectorAll('[data-ch]').forEach(b => b.onclick = () => req(b.dataset.ch, 'change'));
+  pg.querySelectorAll('[data-cx]').forEach(b => b.onclick = () => { const l = lessons.find(x => x.id === b.dataset.cx);
+    modal({ title:'Cancel this drive?', danger:true, submit:'Cancel drive', body:`<p><b>${fmtDT(l.starts_at)}</b> with ${esc(l.instructor_name)}</p><p class="small">It's more than 24 hours away, so there's no fee. Your instructor is told right away.</p>`,
+      onSubmit: async () => { must(await sb.rpc('student_cancel', { p_lesson: l.id })); toast('Drive cancelled'); route(); } }); });
+};
+PAGES.request = async () => {
+  const pg = portalShell('Request a drive'); const s = S.curStudent; if (!s) return noStudent(pg);
+  const [reqs, staff, due, slots] = await Promise.all([ sb.from('drive_requests').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).limit(12).then(must), sb.rpc('portal_instructors').then(must).catch(() => []),
+    sb.rpc('forfeit_due', { p_student: s.id }).then(r => Number(r.data||0)), sb.rpc('portal_open_slots').then(must).catch(() => []) ]);
+  const cap = Number(S.settings.max_requests_per_week ?? 3);
+  const wk = mondayOf(localDate()); const used = reqs.filter(r => r.kind === 'book' && localDate(new Date(r.created_at)) >= wk).length;
+  const left = due > 0 ? 0 : Math.max(cap - used, 0);
+  pg.innerHTML = `${due > 0 ? `<div class="note warn"><div><b>Forfeit fee due — ${money(due)}</b><div class="small">You missed or cancelled a drive within 24 hours. A parent can pay the fee in their app (Payments). Once it's paid you can request drives again.</div></div></div>` : ''}
+    ${slots.length ? `<div class="card mb"><div class="hd"><h3>Open spots — just ask</h3><span class="small muted">Instructors with free time</span></div><div class="bd np tw"><table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th><th>Instructor</th><th>Area</th><th></th></tr></thead><tbody>${slots.map(o => `<tr><td class="c-time"><b>${fmtDs(o.starts_at)}</b></td><td>${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}</td><td>${esc(o.instructor)}</td><td>${esc(o.area||'')}${o.note?`<div class="sub">${esc(o.note)}</div>`:''}</td><td class="c-act">${o.asked ? '<span class="st amber">You asked</span>' : `<button class="btn sm p" data-ask="${o.id}" ${left?'':'disabled'}>Ask for this spot</button>`}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+    <div class="grid g2"><div class="card"><div class="hd"><h3>New request</h3><span class="sp"></span><span class="badge ${left?'blue':'red'}">${left} of ${cap} left this week</span></div><div class="bd"><form id="rf">
+      <p class="small muted">Your request goes to every instructor. The first one who can take it schedules the drive and you'll get a confirmation.</p>
+      ${sel('pref','Instructor', [['','Any instructor (fastest)']].concat(staff.map(t => [t.id, t.full_name + (t.area?` — ${t.area}`:'')])))}
+      ${txt('availability','When are you available? (days, times, pickup spot)','', 'required placeholder="Tue or Thu after 3:30, pickup at Exeter High School"')}${txt('message','Anything else? (optional)','')}
+      <button class="btn p big" ${left?'':'disabled'}>${left?'Send request':due>0?'Forfeit fee must be paid first':'Weekly limit reached'}</button>${left?'':`<div class="small muted mt">You can send up to ${cap} requests a week. New week starts Monday.</div>`}</form></div></div>
+    <div class="card"><div class="hd"><h3>My requests</h3></div><div class="bd np">${reqs.length?`<table class="t">${reqs.map(r=>`<tr><td><span class="badge ${r.status==='open'?(r.handled_by?'blue':'amber'):r.status==='scheduled'?'green':''}">${r.status==='open'&&r.handled_by?'picked up':esc(r.status)}</span></td><td class="small">${esc(r.kind)} · ${esc(r.availability||r.message||'')}${r.preferred_instructor_id?`<div class="muted">Asked for ${esc((staff.find(t=>t.id===r.preferred_instructor_id)||{}).full_name||'an instructor')}</div>`:''}</td><td class="small muted">${fmtDs(r.created_at)}</td></tr>`).join('')}</table>`:'<div class="empty">No requests yet.</div>'}</div></div></div>`;
+  pg.querySelectorAll('[data-ask]').forEach(b => b.onclick = () => { const o = slots.find(x => x.id === b.dataset.ask);
+    modal({ title:'Ask for this spot', submit:'Send to ' + o.instructor, body:`<p><b>${fmtDT(o.starts_at)} – ${fmtT(o.ends_at)}</b> with ${esc(o.instructor)}</p>${txt('message','Pickup spot / message (optional)','', 'placeholder="Pick me up at Exeter High School"')}<div class="small muted">Counts as one of your ${cap} requests this week.</div>`,
+      onSubmit: async (d) => { must(await sb.from('drive_requests').insert({ student_id:s.id, kind:'book', slot_id:o.id, preferred_instructor_id:o.instructor_id, availability:`Open spot: ${fmtDT(o.starts_at)} – ${fmtT(o.ends_at)}`, message:d.message||null, requested_by:S.profile.id }));
+        toast('Sent — ' + o.instructor + ' will confirm'); route(); } }); });
+  pg.querySelector('#rf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    if (!d.availability?.trim()) return toast('Tell us when you are available', true);
+    try { must(await sb.from('drive_requests').insert({ student_id:s.id, kind:'book', availability:d.availability, message:d.message||null, preferred_instructor_id: d.pref || null, requested_by:S.profile.id })); toast('Request sent to the instructors'); route(); } catch(x) { toast(friendly(x), true); } };
+};
+async function portalMessages() {
+  const pg = portalShell('Messages'); const s = S.curStudent; if (!s) return noStudent(pg);
+  await threadView(pg, { student_id: s.id }, 'Messages go to your instructor and the office. Parents see this conversation too.');
+}
+/* ---------- records library (Admin): every class and student file, kept 5 years ---------- */
+async function studentPacket(st) {
+  const [marks, grades, lessons, pays, charges, docs, cards, notes] = await Promise.all([
+    sb.from('chapter_marks').select('*').eq('student_id', st.id).then(must), sb.from('grades').select('*, grade_items(name,outline_seq,max_points)').eq('student_id', st.id).then(must),
+    sb.from('lessons').select('*').eq('student_id', st.id).order('starts_at').then(must), sb.from('payments').select('*').eq('student_id', st.id).order('created_at').then(must),
+    sb.from('charges').select('*').eq('student_id', st.id).order('created_at').then(must), sb.from('student_documents').select('*').eq('student_id', st.id).order('uploaded_at').then(must),
+    sb.from('green_cards').select('*').eq('student_id', st.id).order('issued_at').then(must), sb.from('lesson_notes').select('*').eq('student_id', st.id).order('created_at').then(must) ]);
+  const prog = (await progressMap())[st.id] || {};
+  const row = (k, v) => `<tr><th>${k}</th><td>${esc(v ?? '')}</td></tr>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(sname(st))} — student record</title><style>body{font:13px Arial,sans-serif;margin:28px;color:#111}h1{font-size:20px;margin:0}h2{font-size:15px;margin:22px 0 6px;border-bottom:1px solid #999}
+    table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}th{background:#f3f3f3;width:180px}.l th{width:auto}.m{color:#555}</style></head><body>
+    <h1>${esc(S.settings.school_name||'')} — Student record</h1><div class="m">${esc(sname(st))} · exported ${new Date().toLocaleString('en-US',{timeZone:TZ})} · kept per NH Saf-C 3114.05</div>
+    <h2>Student</h2><table>${row('Name', [st.first_name, st.middle_name, st.last_name].filter(Boolean).join(' '))}${row('Date of birth', st.dob)}${row('Address', [st.address, st.city, st.state, st.zip].filter(Boolean).join(', '))}
+      ${row('School', st.high_school)}${row('Cell / email', [st.phone, st.email].filter(Boolean).join(' · '))}${row('Parent / guardian', [st.parent_name, st.parent_phone, st.parent_email].filter(Boolean).join(' · '))}
+      ${row('Class', st.classes?.code)}${row('Program', st.kind === 'private' ? 'Private drives' : 'Driver education')}${row('Who pays', st.payer === 'student' ? 'Student' : 'Parent / guardian')}
+      ${row('Status', st.status + (st.locked_at ? ` — graduated ${fmtD(st.locked_at)}, record locked` : ''))}${row('Onboarded', st.onboarded_at ? fmtDT(st.onboarded_at) : '')}</table>
+    <h2>Hours</h2><table>${row('Classroom', hrs(prog.classroom_min))}${row('Behind the wheel', hrs(prog.btw_min))}${row('Observation', hrs(prog.obs_min))}</table>
+    <h2>Certificates (DSMV 210)</h2>${cards.length ? `<table class="l"><tr><th>Number</th><th>Status</th><th>Issued</th><th>Void reason</th></tr>${cards.map(c => `<tr><td>${esc(c.cert_no)}</td><td>${c.status}</td><td>${fmtD(c.issued_at)}</td><td>${esc(c.void_reason||'')}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
+    <h2>Classroom attendance (by chapter)</h2><table class="l"><tr><th>Chapter</th><th>Status</th><th>Make-up essay</th></tr>${OUTLINE.map(o => { const m = marks.find(x => x.outline_seq === o.seq);
+      return `<tr><td>${esc(o.label)}</td><td>${m ? m.status : '—'}</td><td>${m && m.status === 'absent' ? (m.essay_received ? 'Received' : 'Not received') : ''}</td></tr>`; }).join('')}</table>
+    <h2>Test scores</h2>${grades.length ? `<table class="l"><tr><th>Test</th><th>Wrong</th><th>Score</th></tr>${grades.sort((a, b) => (a.grade_items?.outline_seq||0) - (b.grade_items?.outline_seq||0)).map(g => `<tr><td>${esc(g.grade_items?.name)}</td><td>${g.wrong ?? ''}</td><td>${g.points ?? ''} / ${g.grade_items?.max_points ?? ''}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
+    <h2>Drive log</h2>${lessons.length ? `<table class="l"><tr><th>Date</th><th>Time</th><th>Instructor</th><th>Status</th><th>Lesson / route</th><th>Rating</th></tr>${lessons.map(l => `<tr><td>${fmtD(l.starts_at)}</td><td>${fmtT(l.starts_at)}–${fmtT(l.ends_at)}</td><td>${esc(l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name||''))}</td><td>${l.status}</td><td>${esc([l.hour_no, l.route].filter(Boolean).join(' · '))}</td><td>${esc(l.rating||'')}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
+    ${notes.length ? `<h2>Instructor notes</h2><table class="l">${notes.map(n => `<tr><td style="width:110px">${fmtD(n.created_at)}</td><td>${esc(n.body)}</td></tr>`).join('')}</table>` : ''}
+    <h2>Charges &amp; payments</h2><table class="l"><tr><th>Date</th><th>Item</th><th>Amount</th></tr>${charges.map(c => `<tr><td>${fmtD(c.created_at)}</td><td>${esc(c.description || c.kind)}${c.status === 'waived' ? ' (waived)' : ''}</td><td>${money(c.amount)}</td></tr>`).join('')}
+      ${pays.map(p => `<tr><td>${fmtD(p.created_at)}</td><td>Payment — ${p.method}${p.reference ? ' · ' + esc(p.reference) : ''}</td><td>− ${money(p.amount)}</td></tr>`).join('')}</table>
+    <h2>Documents on file</h2>${docs.length ? `<table class="l">${docs.map(d => `<tr><td>${esc(d.label || d.doc_key)}</td><td>${fmtDT(d.uploaded_at)}</td><td>documents/${esc(d.file_path.split('/').pop())}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
+    </body></html>`;
+  return { html, docs };
+}
+const safeName = (x) => String(x || '').replace(/[^\w.\- ]+/g, '').trim().replace(/\s+/g, '_') || 'file';
+async function addStudentToZip(folder, st) {
+  const { html, docs } = await studentPacket(st);
+  folder.file('student-record.html', html);
+  const d = folder.folder('documents');
+  for (const doc of docs) { try { const { data, error } = await sb.storage.from('student-docs').download(doc.file_path); if (!error) d.file(doc.file_path.split('/').pop(), data); } catch (e) {} }
+}
+async function downloadZip(zip, name, scope, ref) {
+  const blob = await zip.generateAsync({ type:'blob' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  try { await sb.from('records_exports').insert({ scope, ref_id: ref }); } catch (e) {}
+}
+PAGES.records = async (classId) => {
+  const pg = shell('Records');
+  if (!isMgr()) { pg.innerHTML = '<div class="empty">Admin only.</div>'; return; }
+  await loadScript('vendor/jszip.min.js'); await loadOutline();
+  const yrs = S.settings.records_retention_years || 5;
+  if (!classId) {
+    const cls = must(await sb.from('classes').select('id,code,start_date,end_date,status,locations(name),students(count)').order('start_date', { ascending:false }));
+    const priv = must(await sb.from('students').select('id', { count:'exact', head:false }).is('class_id', null));
+    const byYear = {}; cls.forEach(c => { const y = (c.start_date || '').slice(0, 4) || 'No date'; (byYear[y] = byYear[y] || []).push(c); });
+    pg.innerHTML = `<div class="note"><div><b>Every student and class file, kept ${yrs} years (NH Saf-C 3114.05).</b><div class="small">Records can't be deleted, and a graduated student's record is read-only. Download a compliance packet for a student or a whole class if the state asks — it's a zip with the full record and every document photo.</div></div></div>
+      <div class="row mb"><input class="i" id="rq" placeholder="Find a student by name…" style="max-width:320px"><span class="sp"></span><a class="btn" href="#/records/private">Private-drive students (${priv.length})</a></div><div id="rres"></div>
+      ${Object.keys(byYear).sort().reverse().map(y => `<div class="card mb"><div class="hd"><h3>${esc(y)}</h3><span class="badge">${byYear[y].length} classes</span></div><div class="bd np tree">${byYear[y].map(c => `<a href="#/records/${c.id}">
+        <b>${esc(c.code)}</b> <span class="muted small">· ${esc(c.locations?.name || '')} · ${fmtDs(c.start_date)} – ${fmtDs(c.end_date)} · ${c.students?.[0]?.count || 0} students</span></a>`).join('')}</div></div>`).join('') || '<div class="empty">No classes yet.</div>'}`;
+    const rq = pg.querySelector('#rq'); let t;
+    rq.oninput = () => { clearTimeout(t); t = setTimeout(async () => { const q = rq.value.trim(); const box = pg.querySelector('#rres'); if (q.length < 2) { box.innerHTML = ''; return; }
+      const r = must(await sb.from('students').select('id,first_name,last_name,class_id,classes(code)').or(`first_name.ilike.%${q}%,last_name.ilike.%${q}%`).limit(20));
+      box.innerHTML = `<div class="card mb"><div class="bd np tree">${r.map(x => `<a href="#/records/${x.class_id || 'private'}?s=${x.id}">${esc(sname(x))} <span class="muted small">· ${esc(x.classes?.code || 'Private')}</span></a>`).join('') || '<div class="empty">No match.</div>'}</div></div>`; }, 250); };
+    return;
+  }
+  const isPriv = classId === 'private';
+  const c = isPriv ? { code:'Private drives' } : must(await sb.from('classes').select('*, locations(name)').eq('id', classId).single());
+  let q = sb.from('students').select('*, classes(code)').order('last_name'); q = isPriv ? q.is('class_id', null) : q.eq('class_id', classId);
+  const studs = must(await q);
+  const ids = studs.map(x => x.id);
+  const [docs, cdocs] = await Promise.all([ ids.length ? sb.from('student_documents').select('student_id').in('student_id', ids).then(must) : [],
+    isPriv ? [] : sb.from('class_documents').select('*').eq('class_id', classId).then(must) ]);
+  const focus = new URLSearchParams(location.hash.split('?')[1] || '').get('s');
+  pg.innerHTML = `<div class="row mb"><a class="btn g sm" href="#/records">← All classes</a><b>${esc(c.code)}</b>${c.locations ? `<span class="muted">· ${esc(c.locations.name)} · ${fmtDs(c.start_date)} – ${fmtDs(c.end_date)}</span>` : ''}<span class="sp"></span>
+      <button class="btn p" id="cz">${ic('archive')}Download class packet</button></div>
+    <div class="card mb"><div class="hd"><h3>Students</h3><span class="badge">${studs.length}</span></div><div class="bd np tw">${studs.length ? `<table class="t stack tbl"><thead><tr><th>Student</th><th>Status</th><th>Documents</th><th></th></tr></thead><tbody>${studs.map(x => `<tr class="${x.id === focus ? 'ac-blue' : ''}">
+      <td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a></td><td>${x.locked_at ? `<span class="st">${ic('lock')} Graduated ${fmtDs(x.locked_at)}</span>` : esc(x.status)}</td>
+      <td>${docs.filter(d => d.student_id === x.id).length}</td><td class="c-act"><button class="btn sm" data-sz="${x.id}">${ic('archive')}Student packet</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No students.</div>'}</div></div>
+    ${cdocs.length ? `<div class="card"><div class="hd"><h3>Classroom documents</h3></div><div class="bd np tree">${cdocs.map(d => `<a href="javascript:void 0" data-cd="${esc(d.file_path)}">${ic('file')} ${esc(d.title)} <span class="muted small">· ${fmtDs(d.uploaded_at)}${d.archived_at ? ' · archived' : ''}</span></a>`).join('')}</div></div>` : ''}`;
+  pg.querySelectorAll('[data-cd]').forEach(a => a.onclick = async () => { try { window.open(await fileUrl('class-docs', a.dataset.cd), '_blank'); } catch (e) { toast(friendly(e), true); } });
+  pg.querySelectorAll('[data-sz]').forEach(b => b.onclick = async () => { const x = studs.find(y => y.id === b.dataset.sz); b.disabled = true; b.textContent = 'Preparing…';
+    try { const zip = new JSZip(); await addStudentToZip(zip, x); await downloadZip(zip, `${safeName(x.last_name)}_${safeName(x.first_name)}_record.zip`, 'student', x.id); } catch (e) { toast(friendly(e), true); }
+    b.disabled = false; b.innerHTML = `${ic('archive')}Student packet`; });
+  pg.querySelector('#cz').onclick = async (e) => { const b = e.currentTarget; b.disabled = true;
+    try { const zip = new JSZip(); let i = 0;
+      for (const x of studs) { i++; b.textContent = `Preparing ${i} of ${studs.length}…`; await addStudentToZip(zip.folder(`${safeName(x.last_name)}_${safeName(x.first_name)}`), x); }
+      if (cdocs.length) { const f = zip.folder('classroom-documents'); for (const d of cdocs) { try { const { data } = await sb.storage.from('class-docs').download(d.file_path); if (data) f.file(safeName(d.title) + '_' + d.file_path.split('/').pop(), data); } catch (er) {} } }
+      zip.file('roster.csv', ['Last,First,DOB,Status'].concat(studs.map(x => [x.last_name, x.first_name, x.dob || '', x.status].map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))).join('\n'));
+      await downloadZip(zip, `${safeName(c.code)}_class_records.zip`, 'class', isPriv ? null : classId); toast('Class packet downloaded');
+    } catch (er) { toast(friendly(er), true); }
+    b.disabled = false; b.innerHTML = `${ic('archive')}Download class packet`; };
+};
+
+/* ---------- payments (Admin + Teachers) ---------- */
+PAGES.payments = async () => {
+  const pg = shell('Payments');
+  const showAll = !isInstr() || location.hash.includes('all=1');
+  const [studs, ps, forf, recent] = await Promise.all([
+    sb.from('students').select('id,first_name,last_name,payer,parent_name,parent_phone,phone,class_id,status,classes(code,instructor_id,instructor_ids)').neq('status','withdrawn').then(must),
+    sb.rpc('payment_status').then(must), sb.rpc('forfeits_due').then(must),
+    sb.from('payments').select('*, students(first_name,last_name)').order('created_at', { ascending:false }).limit(25).then(must) ]);
+  const mine = (st) => !st.classes || st.classes.instructor_id === S.profile.id || (st.classes.instructor_ids||[]).includes(S.profile.id);
+  const pm = Object.fromEntries(ps.map(x => [x.student_id, x])), fm = Object.fromEntries(forf.map(x => [x.student_id, x.amount]));
+  const owing = studs.filter(st => (showAll || mine(st)) && pm[st.id] && pm[st.id].charged - pm[st.id].paid > 0.004)
+    .map(st => ({ ...st, due: pm[st.id].charged - pm[st.id].paid, forf: fm[st.id] || 0 })).sort((a, b) => b.forf - a.forf || b.due - a.due);
+  const total = owing.reduce((t, x) => t + x.due, 0);
+  const meth = { square:'Card (Square)', cash:'Cash', venmo:'Venmo', check:'Check', other:'Other' };
+  pg.innerHTML = `${isInstr() ? `<div class="seg mb"><a href="#/payments" class="${showAll?'':'on'}">My classes</a><a href="#/payments?all=1" class="${showAll?'on':''}">Everyone</a></div>` : ''}
+    <div class="grid g3 stats mb"><div class="card stat"><div class="l">Students owing</div><div class="v">${owing.length}</div></div>
+      <div class="card stat"><div class="l">Total outstanding</div><div class="v">${money(total)}</div></div>
+      <div class="card stat"><div class="l">Forfeit fees unpaid</div><div class="v">${owing.filter(x => x.forf > 0).length}</div></div></div>
+    <div class="card mb"><div class="hd"><h3>Balances due</h3><span class="sp"></span><span class="small muted">Card payments are recorded automatically by Square</span></div><div class="bd np tw">${owing.length ? `<table class="t stack tbl"><thead><tr><th>Student</th><th>Class</th><th>Who pays</th><th>Due</th><th></th></tr></thead><tbody>${owing.map(x => `<tr class="${x.forf?'ac-red':''}">
+      <td class="b"><a href="#/student/${x.id}/billing">${esc(sname(x))}</a>${x.forf ? `<div class="sub red">Forfeit ${money(x.forf)} — drives blocked</div>` : ''}</td><td>${esc(x.classes?.code || 'Private')}</td>
+      <td class="small">${x.payer === 'student' ? 'Student' : esc(x.parent_name || 'Parent')}</td><td><b>${money(x.due)}</b></td>
+      <td class="c-act"><button class="btn sm p" data-rp="${x.id}">Record cash / Venmo</button><button class="btn sm" data-pl="${x.id}">Text pay link</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nobody owes anything right now.</div>'}</div></div>
+    <div class="card"><div class="hd"><h3>Recent payments</h3></div><div class="bd np tw">${recent.length ? `<table class="t stack tbl"><thead><tr><th>Date</th><th>Student</th><th>Method</th><th>Amount</th><th>Recorded by</th></tr></thead><tbody>${recent.map(r => `<tr>
+      <td>${fmtDs(r.created_at)}</td><td>${esc(sname(r.students))}</td><td>${meth[r.method] || r.method}${r.reference ? `<div class="sub">${esc(r.reference)}</div>` : ''}</td><td>${money(r.amount)}${Number(r.fee) ? `<div class="sub">+ ${money(r.fee)} card fee</div>` : ''}</td><td class="small">${r.method === 'square' && !r.recorded_by ? 'Square' : esc(staffName(r.recorded_by))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No payments yet.</div>'}</div></div>`;
+  pg.querySelectorAll('[data-rp]').forEach(b => b.onclick = () => { const x = owing.find(o => o.id === b.dataset.rp); recordPayment(x.id, sname(x)); });
+  pg.querySelectorAll('[data-pl]').forEach(b => b.onclick = async () => { const x = owing.find(o => o.id === b.dataset.pl);
+    try { must(await sb.rpc('send_pay_link', { p_student: x.id })); toast(`Pay link texted to ${x.payer === 'student' ? x.first_name : (x.parent_name || 'the parent')}`); } catch (e) { toast(friendly(e), true); } });
+};
+PAGES.paid = async () => { if (S.profile) { toast('Thank you — your payment is being confirmed by Square'); location.hash = isStaff() ? '#/payments' : '#/billing'; } };
+
+PAGES.billing = async () => {
+  const pg = portalShell('Payments'); const s = S.curStudent; if (!s) return noStudent(pg);
+  const [ch, pm] = await Promise.all([ sb.from('charges').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).then(must), sb.from('payments').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).then(must) ]);
+  const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,x)=>a+Number(x.amount),0);
+  pg.innerHTML = `${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : `<div class="card mb"><div class="bd row"><div><div class="small muted">Balance due</div><div style="font-size:28px;font-weight:700;color:${due>0?'var(--red)':'var(--green)'}">${money(Math.max(due,0))}</div></div><span class="sp"></span>${due<=0?'<span class="badge green">Paid in full</span>':'<span class="small muted">A parent can pay from their login.</span>'}</div></div>`}
+    <div class="grid g2"><div class="card"><div class="hd"><h3>Charges</h3></div><div class="bd np">${ch.length?`<table class="t">${ch.map(c=>`<tr><td>${esc(c.description||c.kind)}<div class="small muted">${fmtD(c.created_at)}</div></td><td>${c.status==='waived'?`<s>${money(c.amount)}</s> <span class="badge">Waived</span>`:money(c.amount)}</td></tr>`).join('')}</table>`:'<div class="empty">No charges.</div>'}</div></div>
+    <div class="card"><div class="hd"><h3>Payments</h3></div><div class="bd np">${pm.length?`<table class="t">${pm.map(x=>`<tr><td>${money(x.amount)}${Number(x.fee)?`<div class="small muted">+ ${money(x.fee)} card fee</div>`:''}</td><td><span class="badge">${esc(x.method)}</span></td><td class="small muted">${fmtD(x.created_at)}</td></tr>`).join('')}</table>`:'<div class="empty">No payments yet.</div>'}</div></div></div>`;
+  bindPayBox(pg, due, s.id);
+};
+
+function stackify(root) { root.querySelectorAll('table.t.stack:not([data-st])').forEach(t => { t.dataset.st = 1; const hs = [...t.querySelectorAll('thead th')].map(th => th.childNodes[0]?.textContent?.trim() || '');
+  t.querySelectorAll('tbody tr').forEach(tr => [...tr.children].forEach((td, i) => { if (hs[i]) td.dataset.label = hs[i]; })); }); }
+new MutationObserver(() => stackify(document)).observe(document.body, { childList:true, subtree:true });
+start();
+})();
