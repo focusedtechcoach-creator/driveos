@@ -505,11 +505,11 @@ function bindDrives(el, lessons) { el.querySelectorAll('[data-l]').forEach(b => 
 const SESS_SEL = '*, classes(id,code,instructor_id,instructor_ids,locations(name))';
 const sessTeacher = (s) => s.taught_by || s.classes?.instructor_id;
 const iTeach = (s) => s.taught_by === S.profile.id || (!s.taught_by && (s.classes?.instructor_id === S.profile.id || (s.classes?.instructor_ids||[]).includes(S.profile.id)));
-const sessRow = (s, showDate) => `<div class="drv teach" onclick="location.hash='#/class/${s.class_id}/attendance/${s.id}'">
+const sessRow = (s, showDate) => `<div class="drv teach" onclick="location.hash='#/class/${s.class_id}/teach/${s.id}'">
     <div class="tm">${fmtTime(s.start_time)}<span>${showDate ? fmtDs(s.date) : hrs(sessMin(s))}</span></div>
     <div class="inf"><div class="b">${ic('book')} Teaching <b>Class ${s.class_no || '?'}</b> · ${esc(classChapters(s.class_no) || s.topic || '')}</div>
       <div class="s">${esc(s.classes?.code||'')} · ${esc(s.classes?.locations?.name||'')} · ${esc(staffName(sessTeacher(s)))}</div></div>
-    <div class="act"><span class="btn sm">Attendance</span></div></div>`;
+    <div class="act"><span class="btn sm p">${s.date === localDate() ? 'Start class' : 'Open'}</span></div></div>`;
 
 const grouped = (ls) => { let last = ''; return ls.map(l => { const d = fmtDs(l.starts_at); const h = d !== last ? `<div class="day">${d}</div>` : ''; last = d; return h + driveRow(l); }).join(''); };
 PAGES.today = async () => {
@@ -1139,8 +1139,9 @@ function chapterStrip(student, marks, editable, onDone) {
   return { html, bind };
 }
 
-PAGES.class = async (id, tab, sub) => {
+PAGES.class = async (id, tab, sub, step) => {
   const c = must(await sb.from('classes').select('*, locations(name)').eq('id', id).single());
+  const tabAsked = tab;
   tab = tab || (c.onboarded_at || c.status === 'completed' ? 'roster' : 'dayone');
   const canTeach = isAdmin() || c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id);
   await loadOutline();
@@ -1150,7 +1151,9 @@ PAGES.class = async (id, tab, sub) => {
     sb.from('students').select('*').eq('class_id', id).order('last_name').then(must),
     sb.from('class_sessions').select('*').eq('class_id', id).order('date').order('start_time').then(must),
     progressMap() ]);
-  const tabs = [['dayone','Day one'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Schedule'],['overview','State forms']];
+  const today0 = localDate(), todaySess = sessions.find(x => x.date === today0);
+  if (!tabAsked && canTeach && c.onboarded_at && todaySess) tab = 'teach';
+  const tabs = [['dayone','Day one'],['teach','Teach'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Schedule'],['overview','State forms']];
   const totalSessMin = sessions.reduce((a,s)=>a+sessMin(s),0);
   pg.innerHTML = `<div class="row mb small"><span class="badge blue">${esc(c.status)}</span><span>${esc(c.locations?.name||'')}</span>·<span>${esc([c.instructor_id].concat((c.instructor_ids||[]).filter(x=>x!==c.instructor_id)).map(staffName).join(', '))}</span>·<span>${fmtD(c.start_date)} – ${fmtD(c.end_date)}</span>·<span>${students.length}/${c.capacity} students</span>·<span>${hrs(totalSessMin)} scheduled</span></div>
     <div class="tabs">${tabs.map(([k,l]) => `<a href="#/class/${id}/${k}" class="${tab===k?'on':''}">${l}</a>`).join('')}</div><div id="ct"></div>`;
@@ -1180,6 +1183,97 @@ PAGES.class = async (id, tab, sub) => {
     ct.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => studentForm(students.find(x => x.id === b.dataset.ed)));
     if (!c.onboarded_at && students.length) sb.from('classes').update({ onboarded_at: new Date().toISOString() }).eq('id', id).then(() => {});
   }
+
+
+  // ---------- Teach: the guided class night — ① attendance ② lesson ③ quiz ④ drives ----------
+  let teachHead = '', teachStep = null, teachSess = null;
+  if (tab === 'teach') {
+    teachSess = sessions.find(x => x.id === sub) || todaySess || sessions.find(x => x.date >= today0) || sessions[sessions.length - 1];
+    if (!teachSess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Schedule tab → Generate 15 classes).</div>'; return; }
+    sub = teachSess.id;
+    const tseqs = OUTLINE.filter(o => o.class_no === teachSess.class_no), testSeqs = tseqs.filter(o => o.has_test).map(o => o.seq);
+    const [tm, titems] = await Promise.all([
+      tseqs.length ? sb.from('chapter_marks').select('student_id,status').eq('session_id', teachSess.id).eq('outline_seq', tseqs[0].seq).then(must) : [],
+      testSeqs.length ? sb.from('grade_items').select('*').eq('class_id', id).in('outline_seq', testSeqs).order('sort').then(must) : [] ]);
+    const qg = titems.length ? must(await sb.from('grades').select('item_id,student_id,wrong').in('item_id', titems.map(i => i.id))) : [];
+    const here = tm.filter(m => m.status === 'present').map(m => m.student_id);
+    const attDone = students.length > 0 && students.every(x => tm.some(m => m.student_id === x.id));
+    const quizDone = attDone && (!testSeqs.length || (here.length > 0 && titems.length >= testSeqs.length && titems.every(it => here.every(sid => qg.some(g => g.item_id === it.id && g.student_id === sid && g.wrong != null)))));
+    teachStep = ['attendance','lesson','quiz','drives'].includes(step) ? step : !attDone ? 'attendance' : !quizDone ? 'lesson' : 'drives';
+    const STEPS = [['attendance','Attendance', attDone], ['lesson','Teach lesson', quizDone], ['quiz', testSeqs.length ? 'Quiz grades' : 'No quiz', quizDone], ['drives','Drives', false]];
+    teachHead = `<div class="steps mb">${STEPS.map(([k,l,d],i) => `<a href="#/class/${id}/teach/${teachSess.id}/${k}" class="${k===teachStep?'on':''} ${d?'done':''}"><b>${d?'✓':i+1}</b><span>${l}</span></a>`).join('')}</div>`;
+    const sessCard = `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="tss" style="max-width:420px">${sessions.map(x=>`<option value="${x.id}" ${x.id===teachSess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)}${x.date===today0?' (tonight)':''} · ${esc(classChapters(x.class_no))}</option>`).join('')}</select></div>
+        <div class="tonight mt"><div class="cno big">${teachSess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(teachSess.class_no) || 'No chapters set')}</div><div class="small muted">${fmtD(teachSess.date)} · ${fmtTime(teachSess.start_time)}–${fmtTime(teachSess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>`;
+    const wireSess = () => { const t = ct.querySelector('#tss'); if (t) t.onchange = (e) => location.hash = `#/class/${id}/teach/${e.target.value}`; };
+
+    if (teachStep === 'lesson') {
+      const absent = students.filter(x => tm.some(m => m.student_id === x.id && m.status === 'absent'));
+      ct.innerHTML = teachHead + sessCard + `<div class="card mb"><div class="hd"><h3>Tonight's lesson</h3></div><div class="bd">
+          ${tseqs.length ? `<div class="lessonlist">${tseqs.map(o => `<div class="li"><div class="b">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}</div><div class="small muted">${o.has_test ? `Quiz at the end · ${o.questions} questions` : 'No quiz for this one'}</div></div>`).join('')}</div>` : '<div class="muted">No chapters are set for this class number.</div>'}
+          ${teachSess.is_motorcycle ? '<div class="alert blue mt">Tonight includes the <b>45-minute motorcycle safety segment</b> (required by the state).</div>' : ''}
+          ${teachSess.is_tractor_trailer ? '<div class="alert blue mt">Tonight includes the <b>45-minute tractor-trailer awareness segment</b> (required by the state).</div>' : ''}
+          <div class="small mt">${attDone ? `<b>${here.length} of ${students.length}</b> students here.` : '<span class="red">Attendance hasn\'t been taken yet.</span>'}${absent.length ? ` Absent: ${absent.map(x => esc(sname(x))).join(', ')} — they'll owe a make-up essay.` : ''}</div></div>
+        <div class="ft row"><span class="sp"></span>${testSeqs.length ? `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/quiz">Lesson done — record quiz grades</a>` : `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Lesson done — schedule drives</a>`}</div></div>`;
+      wireSess(); return;
+    }
+
+    if (teachStep === 'quiz') {
+      let items = titems;
+      const missing = OUTLINE.filter(o => testSeqs.includes(o.seq) && !items.some(i => i.outline_seq === o.seq));
+      if (missing.length && canTeach) { try { items = items.concat(must(await sb.from('grade_items').insert(missing.map(o => ({ class_id:id, name: o.label === 'Final' ? 'Final exam' : o.label + ' test', kind: o.label === 'Final' ? 'final' : 'test', max_points: o.questions || 10, sort: o.seq, outline_seq: o.seq }))).select())).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); } }
+      const G = {}; qg.forEach(g => G[g.item_id+':'+g.student_id] = g); const P = passPct();
+      const st = (x) => tm.find(m => m.student_id === x.id)?.status;
+      ct.innerHTML = teachHead + sessCard + (!testSeqs.length ? `<div class="card"><div class="bd">There's no quiz for Class ${teachSess.class_no}. <a href="#/class/${id}/teach/${teachSess.id}/drives">Go to scheduling drives →</a></div></div>` :
+        `<div class="card"><div class="hd"><h3>Quiz grades</h3><span class="sp"></span><span class="small muted">Type the <b>number wrong</b> · passing is ${P}% · saves as you go</span></div>
+        <div class="bd np tw"><table class="t gb"><thead><tr><th>Student</th>${items.map(it => `<th>${esc(it.name.replace(' test',''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}</tr></thead><tbody>
+        ${students.map(x => { const a = st(x) === 'absent';
+          return `<tr><td class="b">${esc(sname(x))}${a ? ' <span class="badge red">Absent</span>' : ''}</td>${items.map(it => { const g = G[it.id+':'+x.id]; const w = g?.wrong ?? '';
+            const pc = g && g.wrong != null ? Math.round((it.max_points - g.wrong) / it.max_points * 1000) / 10 : null;
+            return a ? `<td class="small muted">Make-up essay</td>` : `<td><input ${canTeach?'':'disabled'} data-it="${it.id}" data-s="${x.id}" value="${w}" inputmode="numeric" placeholder="# wrong" class="${pc==null?'':pc>=P?'pass':'fail'}"><div class="pc" data-pc="${it.id}:${x.id}">${pc==null?'':pc+'%'}</div></td>`; }).join('')}</tr>`; }).join('')}
+        </tbody></table></div><div class="ft row"><span class="small muted" id="qleft"></span><span class="sp"></span><a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Next — schedule drives</a></div></div>`);
+      const left = () => { const n = ct.querySelectorAll('input[data-it]').length - [...ct.querySelectorAll('input[data-it]')].filter(i => i.value.trim() !== '').length; const q = ct.querySelector('#qleft'); if (q) q.textContent = n ? `${n} score${n===1?'':'s'} still to enter` : 'All scores entered ✓'; };
+      left(); wireSess();
+      ct.querySelectorAll('input[data-it]').forEach(i => i.onchange = async () => {
+        const it = items.find(x => x.id === i.dataset.it); const raw = i.value.trim(); const w = raw === '' ? null : Number(raw);
+        if (w != null && (isNaN(w) || w < 0 || w > it.max_points)) { toast(`Enter 0–${it.max_points}`, true); return; }
+        const pts = w == null ? null : it.max_points - w;
+        try { must(await sb.from('grades').upsert({ item_id:it.id, student_id:i.dataset.s, points:pts, wrong:w, entered_by:S.profile.id, updated_at:new Date().toISOString() }, { onConflict:'item_id,student_id' }));
+          const pc = pts == null ? null : Math.round(pts / it.max_points * 1000) / 10; i.className = pc==null?'':pc>=P?'pass':'fail'; ct.querySelector(`[data-pc="${it.id}:${i.dataset.s}"]`).textContent = pc==null?'':pc+'%'; left();
+        } catch (e) { toast(friendly(e), true); } });
+      return;
+    }
+
+    if (teachStep === 'drives') {
+      const ids = students.map(x => x.id); const nowIso = new Date().toISOString();
+      const [asDriver, asObs] = ids.length ? await Promise.all([
+        sb.from('lessons').select('student_id,starts_at').eq('status','scheduled').gte('starts_at', nowIso).in('student_id', ids).order('starts_at').then(must),
+        sb.from('lessons').select('observer_id,starts_at').eq('status','scheduled').gte('starts_at', nowIso).in('observer_id', ids).order('starts_at').then(must) ]) : [[], []];
+      await loadForf();
+      const nextOf = (sid) => asDriver.find(l => l.student_id === sid)?.starts_at || null;
+      const bookedN = (sid) => asDriver.filter(l => l.student_id === sid).length;
+      const obsN = (sid) => asObs.filter(l => l.observer_id === sid).length;
+      const doneHrs = (x) => { const p = prog[x.id] || {}; return (p.btw_min||0) >= 600 && (p.obs_min||0) >= 360; };
+      const sort = ['need','town','name'].includes(new URLSearchParams(location.hash.split('?')[1]||'').get('sort')) ? new URLSearchParams(location.hash.split('?')[1]).get('sort') : 'need';
+      const list = students.filter(x => x.status !== 'withdrawn').slice().sort((a,b) => sort === 'town' ? (a.city||'~').localeCompare(b.city||'~') || a.last_name.localeCompare(b.last_name)
+        : sort === 'name' ? a.last_name.localeCompare(b.last_name) : (doneHrs(a) - doneHrs(b)) || ((prog[a.id]?.btw_min||0) - (prog[b.id]?.btw_min||0)) || a.last_name.localeCompare(b.last_name));
+      const need = list.filter(x => !doneHrs(x)), none = need.filter(x => !nextOf(x.id));
+      const base = `#/class/${id}/teach/${teachSess.id}/drives`;
+      ct.innerHTML = teachHead + `<div class="alert ${none.length ? '' : 'blue'} small mb"><div><b>${need.length} of ${list.length}</b> still need hours · <b class="${none.length?'red':''}">${none.length}</b> ${none.length===1?'has':'have'} no drive booked${none.length ? ' — schedule them first' : ''} · <b>${asDriver.length}</b> drives booked</div></div>
+        <div class="card"><div class="hd"><h3>Schedule drives for this class</h3><span class="sp"></span><div class="seg">${[['need','Needs hours'],['town','By town'],['name','A–Z']].map(([k,l]) => `<a class="${sort===k?'on':''}" href="${base}?sort=${k}">${l}</a>`).join('')}</div></div>
+        <div class="bd np tw"><table class="t stack"><thead><tr><th>Student</th><th>Town · school</th><th>Behind the wheel (10h)</th><th>Observation (6h)</th><th>Next drive</th><th></th></tr></thead><tbody>
+        ${list.map(x => { const p = prog[x.id] || {}; const nx = nextOf(x.id); const fd = (S.forf||{})[x.id];
+          return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a>${x.payer==='student'?' <span class="badge">Adult</span>':''}${x.night_consent?' <span class="badge" title="Parent OK\'d drives until 10 p.m.">Night OK</span>':''}</td>
+            <td>${townTag(x.city) || '<span class="muted small">No town</span>'}<div class="small muted">${esc(x.high_school||'')}</div></td>
+            <td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td>
+            <td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span>${obsN(x.id) ? `<div class="small muted">${obsN(x.id)} booked</div>` : ''}</td>
+            <td class="small">${nx ? `${fmtDT(nx)}${bookedN(x.id) > 1 ? `<div class="muted">+${bookedN(x.id)-1} more</div>` : ''}` : doneHrs(x) ? '<span class="st green">Hours done ✓</span>' : '<span class="red">None booked</span>'}${fd ? `<div><span class="badge red">Forfeit $${fd} due</span></div>` : ''}</td>
+            <td class="c-act">${doneHrs(x) ? '' : `<button class="btn sm ${nx?'':'p'}" data-sch="${x.id}" ${fd?'title="The forfeit fee must be paid before the next drive"':''}>${ic('cal')}Schedule</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No students in this class yet.</td></tr>'}
+        </tbody></table></div></div>`;
+      ct.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => lessonForm({ studentId: b.dataset.sch, instructorId: S.profile.role === 'instructor' ? S.profile.id : undefined }));
+      return;
+    }
+  }
+  const attMode = tab === 'attendance' || (tab === 'teach' && teachStep === 'attendance');
 
   if (tab === 'roster') {
     ct.innerHTML = `<div class="card"><div class="hd"><h3>Students</h3><span class="sp"></span>${isStaff()?`<button class="btn sm p" id="as">${ic('plus')}Add student</button>`:''}</div><div class="bd np tw">${students.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Classroom (30h)</th><th>Behind wheel (10h)</th><th>Observation (6h)</th><th class="hide-m">Missed / essays</th></tr></thead><tbody>${students.map(s => { const p = prog[s.id]||{};
@@ -1230,9 +1324,9 @@ PAGES.class = async (id, tab, sub) => {
     }
   }
 
-  if (tab === 'attendance') {
+  if (attMode) {
     const sess = sessions.find(x => x.id === sub) || sessions.find(x => x.date === localDate()) || sessions.filter(x => x.date <= localDate()).pop() || sessions[0];
-    const view = sub === 'grid' ? 'grid' : 'tonight';
+    const view = sub === 'grid' && tab !== 'teach' ? 'grid' : 'tonight';
     const seqs = OUTLINE.filter(o => o.class_no === sess?.class_no);
     const ids = students.map(x => x.id);
     let marks = ids.length ? must(await sb.from('chapter_marks').select('*').in('student_id', ids)) : [];
@@ -1246,7 +1340,7 @@ PAGES.class = async (id, tab, sub) => {
     const canMark = isMgr() || canTeach || (sess && sess.taught_by === S.profile.id);
     const roster = students.concat(visitors);
     const checksCell = (st) => `<div class="mini">${STU_CHECKS.slice(0,3).map(([k,l]) => `<span class="${checkVal(st,k)?'on':''}" title="${l}">${l.split(' ')[0]}</span>`).join('')}${isMgr()?payBadge(st.id):''}</div>`;
-    const head = `<div class="row mb"><div class="seg"><a class="${view==='tonight'?'on':''}" href="#/class/${id}/attendance/${sess?.id||''}">Tonight</a><a class="${view==='grid'?'on':''}" href="#/class/${id}/attendance/grid">Whole course</a></div><span class="sp"></span></div>`;
+    const head = tab === 'teach' ? teachHead : `<div class="row mb"><div class="seg"><a class="${view==='tonight'?'on':''}" href="#/class/${id}/attendance/${sess?.id||''}">Tonight</a><a class="${view==='grid'?'on':''}" href="#/class/${id}/attendance/grid">Whole course</a></div><span class="sp"></span></div>`;
     if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Sessions tab → Generate 15 classes).</div>'; return; }
 
     if (view === 'grid') {
@@ -1269,7 +1363,7 @@ PAGES.class = async (id, tab, sub) => {
           <div class="pa"><button type="button" class="big pbtn ${k==='present'?'on':''}" data-v="present" ${canMark?'':'disabled'}>✓ Here</button><button type="button" class="big abtn ${k==='absent'?'on':''}" data-v="absent" ${canMark?'':'disabled'}>✕ Absent</button></div></div>`; }).join('') || '<div class="empty">No students.</div>'}
       </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Sessions tab.</div>'}
       ${sess.class_no===1 ? `<div class="note mt"><div><b>First night:</b> collect each student's documents — tap <b>Collect documents</b>, pick the student, and snap a photo of each one.</div><a class="btn p" href="#/documents/students/${id}">${ic('camera')} Collect documents</a></div>`:''}`;
-    ct.querySelector('#ss').onchange = (e) => location.hash = `#/class/${id}/attendance/${e.target.value}`;
+    ct.querySelector('#ss').onchange = (e) => location.hash = `#/class/${id}/${tab === 'teach' ? 'teach' : 'attendance'}/${e.target.value}`;
     const tb = ct.querySelector('#tb'); if (tb) tb.onchange = async () => { try { must(await sb.from('class_sessions').update({ taught_by: tb.value || null }).eq('id', sess.id)); toast('Saved — pay goes to ' + (tb.value ? staffName(tb.value) : staffName(c.instructor_id))); } catch(e) { toast(friendly(e), true); } };
     ct.querySelectorAll('.arow').forEach(r => r.querySelectorAll('.pa button').forEach(b => b.onclick = () => { r.querySelectorAll('.pa button').forEach(x => x.classList.remove('on')); b.classList.add('on'); }));
     const allp = ct.querySelector('#allp'); if (allp) allp.onclick = () => ct.querySelectorAll('.arow .pbtn').forEach(b => b.click());
@@ -1285,7 +1379,7 @@ PAGES.class = async (id, tab, sub) => {
       const rows = []; ct.querySelectorAll('.arow').forEach(r => { const on = r.querySelector('.pa button.on'); if (!on) return;
         seqs.forEach(o => { const old = M[r.dataset.st+':'+o.seq] || {}; rows.push({ student_id:r.dataset.st, outline_seq:o.seq, status:on.dataset.v, session_id:sess.id, made_up: on.dataset.v==='present' ? !!(old.made_up) : false, essay_received: on.dataset.v==='absent' ? !!old.essay_received : false, updated_by:S.profile.id, updated_at:new Date().toISOString() }); }); });
       if (!rows.length) return toast('Tap Here or Absent for each student first', true);
-      try { must(await sb.from('chapter_marks').upsert(rows, { onConflict:'student_id,outline_seq' })); toast(`Attendance saved (${rows.length/seqs.length} students)`); route(); } catch (e) { toast(friendly(e), true); } };
+      try { must(await sb.from('chapter_marks').upsert(rows, { onConflict:'student_id,outline_seq' })); toast(`Attendance saved (${rows.length/seqs.length} students)`); if (tab === 'teach') location.hash = `#/class/${id}/teach/${sess.id}/lesson`; else route(); } catch (e) { toast(friendly(e), true); } };
   }
 
   if (tab === 'gradebook') {
