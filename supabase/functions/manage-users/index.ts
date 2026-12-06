@@ -61,7 +61,7 @@ Deno.serve(async (req) => {
 
     // First login for a brand-new school database only.
     if (action === "bootstrap") {
-      const { count } = await admin.from("profiles").select("*", { count: "exact", head: true });
+      const { count } = await admin.from("profiles").select("*", { count: "exact", head: true }).eq("is_demo", false);
       if ((count ?? 0) > 0) return json({ error: "Setup is already complete." }, 403);
       if (!b.email || !b.password || b.password.length < 8) return json({ error: "Email and a password of 8+ characters are required." }, 400);
       const u = await createAuthUser(b.email, b.password, b.full_name || "Developer");

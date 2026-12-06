@@ -1,0 +1,160 @@
+// DriveOS — demo data for showcasing, and the one-way "Go live" that deletes it.
+// Actions:
+//   status   (Admin)                      → { demo_mode, went_live_at, counts }
+//   seed     (Admin, or the database's own private seed key) → loads the demo school
+//   go_live  (Admin, confirm: "GO LIVE")  → deletes every demo record, file and demo login; demo mode can never be turned back on
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-demo-key",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+const BUCKETS = ["student-docs", "class-docs", "records"];
+
+const DEMO_USERS: Record<string, { name: string; role: string; phone: string }> = {
+  admin: { name: "Kelly Morgan", role: "admin", phone: "(603) 555-0170" },
+  sarah: { name: "Sarah Cole", role: "instructor", phone: "(603) 555-0171" },
+  mike: { name: "Mike Russo", role: "instructor", phone: "(603) 555-0172" },
+  jen: { name: "Jen Alvarez", role: "instructor", phone: "(603) 555-0173" },
+  ava: { name: "Ava Brooks", role: "student", phone: "(603) 555-0107" },
+  dana: { name: "Dana Brooks", role: "parent", phone: "(603) 555-0147" },
+  noah: { name: "Noah Evans", role: "student", phone: "(603) 555-0199" },
+};
+
+async function setting(key: string) {
+  const { data } = await admin.from("settings").select("value").eq("key", key).maybeSingle();
+  return data?.value;
+}
+async function caller(req: Request) {
+  const token = (req.headers.get("Authorization") || "").replace("Bearer ", "");
+  if (!token) return null;
+  const { data } = await admin.auth.getUser(token);
+  if (!data?.user) return null;
+  const { data: p } = await admin.from("profiles").select("*").eq("id", data.user.id).eq("active", true).maybeSingle();
+  return p;
+}
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+function sampleDoc(title: string, who: string, school: string, i: number) {
+  const lines = Array.from({ length: 9 }, (_, k) => `<rect x="70" y="${300 + k * 46}" width="${460 - ((k * 37 + i * 13) % 160)}" height="12" rx="6" fill="#d9dde6"/>`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800">
+<rect width="600" height="800" fill="#fbfaf6"/><rect x="24" y="24" width="552" height="752" fill="none" stroke="#c9ccd6" stroke-width="2"/>
+<text x="300" y="110" text-anchor="middle" font-family="Georgia, serif" font-size="30" fill="#1f2a44">${esc(title)}</text>
+<text x="300" y="160" text-anchor="middle" font-family="Arial, sans-serif" font-size="20" fill="#3b4256">${esc(who)}</text>
+<text x="300" y="196" text-anchor="middle" font-family="Arial, sans-serif" font-size="15" fill="#6b7285">${esc(school)}</text>
+<line x1="70" y1="240" x2="530" y2="240" stroke="#c9ccd6"/>${lines}
+<line x1="70" y1="720" x2="280" y2="720" stroke="#3b4256"/><text x="70" y="742" font-family="Arial" font-size="13" fill="#6b7285">Signature</text>
+<text x="300" y="470" text-anchor="middle" font-family="Arial Black, Arial, sans-serif" font-weight="900" font-size="92" fill="#d23b3b" fill-opacity="0.16" transform="rotate(-28 300 470)">SAMPLE</text>
+</svg>`;
+}
+
+async function seed() {
+  if ((await setting("demo_mode")) !== true) return json({ error: "The app is live. Demo data can't be loaded." }, 409);
+  const { count } = await admin.from("students").select("*", { count: "exact", head: true });
+  if ((count ?? 0) > 0) return json({ error: "Demo data is already loaded." }, 409);
+
+  // demo logins (random passwords nobody knows — use "Log in as" from Users to see each one)
+  const ids: Record<string, string> = {};
+  for (const [key, u] of Object.entries(DEMO_USERS)) {
+    const email = u.name.toLowerCase().replace(/\s+/g, ".") + "@example.com";
+    const { data: found } = await admin.from("profiles").select("id").ilike("email", email).maybeSingle();
+    if (found) { ids[key] = found.id; continue; }
+    const { data, error } = await admin.auth.admin.createUser({ email, password: crypto.randomUUID() + "Aa1!", email_confirm: true, user_metadata: { full_name: u.name } });
+    if (error) throw new Error(error.message);
+    const { error: pe } = await admin.from("profiles").insert({ id: data.user!.id, role: u.role, full_name: u.name, email, phone: u.phone, is_demo: true,
+      area: key === "sarah" ? "Portsmouth / Rye" : key === "mike" ? "Exeter / Stratham" : key === "jen" ? "Dover / Durham" : null });
+    if (pe) throw new Error(pe.message);
+    ids[key] = data.user!.id;
+  }
+  const { data: res, error } = await admin.rpc("seed_demo", { p: ids });
+  if (error) throw new Error(error.message);
+
+  // sample document photos (some students are missing a few, so the checklists look real)
+  const school = String((await setting("school_name")) ?? "Driving School");
+  const req = ((await setting("required_documents")) as any[]) || [];
+  const { data: studs } = await admin.from("students").select("id, first_name, last_name, kind, class_id").order("created_at");
+  const missing: Record<string, string[]> = { Ben: ["contract", "consent"], Jack: ["family_10h"], Ryan: ["family_10h"], Zoe: ["consent"] };
+  const jobs: Promise<unknown>[] = [];
+  let n = 0;
+  for (const s of studs || []) {
+    const docs = s.kind === "private" ? req.filter((d) => d.key === "birth_cert" || d.key === "contract") : req.filter((d) => !(missing[s.first_name] || []).includes(d.key));
+    for (const d of docs) {
+      const path = `${s.id}/${Date.now()}-${(n++).toString(36)}.svg`;
+      jobs.push((async () => {
+        const { error: ue } = await admin.storage.from("student-docs").upload(path, new Blob([sampleDoc(d.label, `${s.first_name} ${s.last_name}`, school, n)], { type: "image/svg+xml" }), { contentType: "image/svg+xml" });
+        if (!ue) await admin.from("student_documents").insert({ student_id: s.id, doc_key: d.key, label: d.label, file_path: path, mime: "image/svg+xml", uploaded_by: ids.mike });
+      })());
+    }
+  }
+  await Promise.all(jobs);
+  // a class handout
+  const { data: active } = await admin.from("classes").select("id").eq("status", "active").limit(1).maybeSingle();
+  if (active) {
+    const path = `${active.id}/${Date.now()}-handout.svg`;
+    const { error: ce } = await admin.storage.from("class-docs").upload(path, new Blob([sampleDoc("Chapter 5 worksheet", "Sharing the road", school, 3)], { type: "image/svg+xml" }), { contentType: "image/svg+xml" });
+    if (!ce) await admin.from("class_documents").insert({ class_id: active.id, title: "Chapter 5 worksheet", file_path: path, mime: "image/svg+xml", shared_with_students: true, uploaded_by: ids.mike });
+  }
+  await admin.from("audit_log").insert({ actor: null, table_name: "settings", row_id: "demo_mode", action: "DEMO_LOADED", data: res });
+  return json({ ok: true, ...res, documents: n });
+}
+
+async function removeAllFiles(bucket: string) {
+  let removed = 0;
+  // folders are one level deep: <student or class id>/<file>
+  for (let round = 0; round < 50; round++) {
+    const { data: top } = await admin.storage.from(bucket).list("", { limit: 1000 });
+    if (!top || !top.length) break;
+    let any = false;
+    for (const f of top) {
+      if (f.id) { await admin.storage.from(bucket).remove([f.name]); removed++; any = true; continue; }
+      const { data: inner } = await admin.storage.from(bucket).list(f.name, { limit: 1000 });
+      const paths = (inner || []).filter((x) => x.id).map((x) => `${f.name}/${x.name}`);
+      if (paths.length) { await admin.storage.from(bucket).remove(paths); removed += paths.length; any = true; }
+    }
+    if (!any) break;
+  }
+  return removed;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const b = await req.json().catch(() => ({}));
+    const key = req.headers.get("x-demo-key");
+    let viaKey = false;
+    if (key && b.action === "seed") {
+      const { data } = await admin.from("demo_control").select("seed_key").eq("id", 1).maybeSingle();
+      viaKey = !!data && data.seed_key === key;
+    }
+    const me = viaKey ? null : await caller(req);
+    const isAdmin = viaKey || (me && ["developer", "admin"].includes(me.role) && !me.is_demo);
+    if (!isAdmin) return json({ error: "Only an Admin can do this." }, 403);
+
+    if (b.action === "status") {
+      const demo = (await setting("demo_mode")) === true;
+      const counts: Record<string, number> = {};
+      for (const t of ["students", "classes", "lessons", "payments"]) { const { count } = await admin.from(t).select("*", { count: "exact", head: true }); counts[t] = count ?? 0; }
+      return json({ demo_mode: demo, went_live_at: await setting("went_live_at"), counts });
+    }
+    if (b.action === "seed") return await seed();
+
+    if (b.action === "go_live") {
+      if (String(b.confirm || "").trim().toUpperCase() !== "GO LIVE") return json({ error: 'Type GO LIVE to confirm.' }, 400);
+      if ((await setting("demo_mode")) !== true) return json({ error: "The app is already live." }, 409);
+      const { data: demoUsers } = await admin.from("profiles").select("id").eq("is_demo", true);
+      const { data: res, error } = await admin.rpc("go_live_purge");
+      if (error) throw new Error(error.message);
+      let files = 0; for (const bk of BUCKETS) files += await removeAllFiles(bk);
+      for (const u of demoUsers || []) await admin.auth.admin.deleteUser(u.id);
+      await admin.from("audit_log").insert({ actor: me?.id || null, table_name: "settings", row_id: "demo_mode", action: "WENT_LIVE_BY", data: { by: me?.full_name, files_deleted: files, demo_logins_deleted: (demoUsers || []).length } });
+      return json({ ok: true, ...res, files, logins: (demoUsers || []).length });
+    }
+    return json({ error: "Unknown action." }, 400);
+  } catch (e) {
+    console.error(e);
+    return json({ error: String((e as Error).message || e) }, 500);
+  }
+});

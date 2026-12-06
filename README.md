@@ -24,9 +24,9 @@ Adult (18+) and private-drive students are their own payer and get Payments in t
 
 ## Set up a new school
 
-1. Create a Supabase project. Run `supabase/migrations/0001`–`0006` in order.
+1. Create a Supabase project. Run `supabase/migrations/0001`–`0008` in order.
 2. Copy `supabase/schools/603-driving-school.sql`, change the values, and run it. Set `project_url` and `app_url`.
-3. Deploy the four edge functions with JWT verification **off** (each one checks sign-in itself).
+3. Deploy the edge functions (`manage-users`, `send-texts`, `square-checkout`, `square-webhook`, `demo-data`) with JWT verification **off** (each one checks sign-in itself).
 4. Add secrets in Supabase → Edge Functions → Secrets (never commit them):
    - Texts: `GHL_TOKEN`, `GHL_LOCATION_ID`
    - Square: `SQUARE_ACCESS_TOKEN`, `SQUARE_LOCATION_ID`, `SQUARE_ENV` (`sandbox` or `production`), `SQUARE_WEBHOOK_SIGNATURE_KEY`, `SQUARE_WEBHOOK_URL`
@@ -35,6 +35,15 @@ Adult (18+) and private-drive students are their own payer and get Payments in t
 7. Create a Cloudflare Pages project from this repo (output directory `app`).
 8. Open the site. The first sign-in screen creates the Developer account (it only appears once).
 9. Texts and card payments stay off until an Admin turns them on (`texts_live`, `square_live`).
+
+## Demo mode and Go live
+
+A new school starts in **demo mode** (`settings.demo_mode = true`), so the app can be shown with a sample school before real data goes in.
+
+- Settings → Demo mode → **Load demo data** creates 3 classes, 17 students, ~75 drives, payments, documents, and demo logins for every role. Dates are relative to the day it's loaded. Use Users → **Log in as** to see each role.
+- Demo texts never go to the sample families (they use fictional 555-01xx numbers). If texting is on, every text goes only to the "demo phone" set in Settings.
+- **Go live** (type `GO LIVE`) deletes every demo record, file and demo login, keeps real accounts, settings and locations, and turns demo mode off permanently. From then on the 5-year retention rules apply with no bypass.
+- The spreadsheet importer only runs after Go live, so real records never mix with demo data.
 
 ## Records
 

@@ -2,6 +2,7 @@
 // Called instantly by a database trigger whenever a text is queued, plus a 15-minute safety-net retry.
 // Does nothing until settings.texts_live = true AND secrets GHL_TOKEN + GHL_LOCATION_ID are set.
 // Rows are claimed atomically (claim_texts), so overlapping runs can never send the same text twice.
+// Demo mode: every text goes to settings.demo_text_to (if set) and nowhere else. Fictional 555-01xx numbers are never texted.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const GHL = "https://services.leadconnectorhq.com";
@@ -10,12 +11,14 @@ const e164 = (p: string) => { const d = (p || "").replace(/\D/g, ""); return d.l
 
 Deno.serve(async () => {
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  const { data: st } = await db.from("settings").select("key,value").in("key", ["texts_live", "sms_from_number"]);
+  const { data: st } = await db.from("settings").select("key,value").in("key", ["texts_live", "sms_from_number", "demo_mode", "demo_text_to"]);
   const cfg = Object.fromEntries((st || []).map((r) => [r.key, r.value]));
   const token = Deno.env.get("GHL_TOKEN"), loc = Deno.env.get("GHL_LOCATION_ID");
   if (cfg.texts_live !== true) return json({ ok: true, sent: 0, note: "Texting is off" });
   if (!token || !loc) return json({ ok: false, sent: 0, note: "GHL_TOKEN / GHL_LOCATION_ID secrets not set" });
   const from = typeof cfg.sms_from_number === "string" ? e164(cfg.sms_from_number) : null;
+  const demo = cfg.demo_mode === true;
+  const demoTo = demo && typeof cfg.demo_text_to === "string" ? e164(cfg.demo_text_to) : null;
   const h = { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json" };
 
   const { data: rows, error } = await db.rpc("claim_texts", { p_limit: 25 });
@@ -27,8 +30,12 @@ Deno.serve(async () => {
         const { data: l } = await db.from("lessons").select("status,starts_at").eq("id", r.lesson_id).maybeSingle();
         if (!l || l.status !== "scheduled" || new Date(l.starts_at) < new Date()) { await db.from("outbox").update({ status: "skipped" }).eq("id", r.id); continue; }
       }
-      const phone = e164(r.to_address);
+      let phone = e164(r.to_address);
       if (!phone) throw new Error("Bad phone number");
+      if (demo) {
+        if (!demoTo) { await db.from("outbox").update({ status: "skipped", error: "Demo mode — no demo phone set, not sent" }).eq("id", r.id); continue; }
+        phone = demoTo;
+      } else if (/^\+1\d{3}55501\d{2}$/.test(phone)) { await db.from("outbox").update({ status: "skipped", error: "Fictional 555-01xx number" }).eq("id", r.id); continue; }
       const up = await fetch(`${GHL}/contacts/upsert`, { method: "POST", headers: { ...h, Version: "2021-07-28" }, body: JSON.stringify({ locationId: loc, phone, tags: ["DriveOS app"] }) });
       const uj = await up.json();
       const c = uj?.contact; if (!c?.id) throw new Error("Contact upsert failed: " + (uj?.message || up.status));

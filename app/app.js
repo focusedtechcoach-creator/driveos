@@ -107,6 +107,12 @@ async function squareCheckout(body) {
     body: JSON.stringify({ ...body, return_url: location.origin + location.pathname.replace(/[^/]*$/, '') + 'app.html#/paid' }) });
   const j = await r.json().catch(() => ({ error:'Checkout is unavailable right now.' })); if (!r.ok || j.error) throw new Error(j.error || 'Checkout is unavailable right now.'); return j;
 }
+async function callEdge(name, body) {
+  const { data: { session } } = await sb.auth.getSession();
+  const r = await fetch(`${CFG.supabaseUrl}/functions/v1/${name}`, { method:'POST',
+    headers: { 'Content-Type':'application/json', apikey: CFG.supabaseKey, Authorization: 'Bearer ' + (session?.access_token || CFG.supabaseKey) }, body: JSON.stringify(body) });
+  const j = await r.json().catch(()=>({error:'Request failed'})); if (!r.ok || j.error) throw new Error(j.error || 'Request failed'); return j;
+}
 async function callFn(body) {
   const { data: { session } } = await sb.auth.getSession();
   const r = await fetch(`${CFG.supabaseUrl}/functions/v1/manage-users`, { method:'POST',
@@ -1814,12 +1820,43 @@ PAGES.payroll = async () => {
 };
 
 /* ---------- settings ---------- */
+// ---------- demo mode (sample school for showcasing; one-way Go live deletes it) ----------
+function demoCard() {
+  if (S.profile.is_demo || !isMgr()) return '';
+  if (S.settings.demo_mode !== true) return S.settings.went_live_at ? `<div class="card mb"><div class="bd small muted">${ic('check')} Live since ${esc(fmtD(S.settings.went_live_at))}. Demo data was deleted; all records are kept for 5 years.</div></div>` : '';
+  return `<div class="card mb payerbox"><div class="hd"><h3>Demo mode</h3><span class="sp"></span><span class="demo" style="margin:0">DEMO</span></div><div class="bd">
+    <p>The app is showing a <b>sample school</b> (fictional students, families and teachers) so you can show it off. Everything works the way it will when it's live.</p>
+    <ul class="small" style="margin:8px 0 12px 18px;padding:0;line-height:1.6">
+      <li>To see each role, open <a href="#/users">Users</a> and use <b>Log in as</b>: Sarah Cole or Mike Russo (teachers), Ava Brooks (student), Dana Brooks (parent, payments only), Noah Evans (adult who pays for himself), Kelly Morgan (office admin).</li>
+      <li>Texts never go to the sample families. If texting is on, they go only to the demo phone below.</li>
+      <li>Card payments use Square's test mode until you switch Square to production.</li></ul>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><input class="i" id="demoto" style="max-width:220px" placeholder="Your cell for demo texts" value="${esc(S.settings.demo_text_to||'')}"><button class="btn sm" id="demotosave">Save demo phone</button>
+      <span class="sp"></span><button class="btn sm" id="demoseed">Load demo data</button><button class="btn sm d" id="golive">Go live…</button></div>
+    <div class="small muted mt" id="demostat"></div></div></div>`;
+}
+async function wireDemo(pg) {
+  const q = (x) => pg.querySelector(x); if (!q('#golive')) return;
+  const stat = q('#demostat');
+  try { const st = await callEdge('demo-data', { action:'status' }); stat.textContent = `Sample data now: ${st.counts.students} students, ${st.counts.classes} classes, ${st.counts.lessons} drives.`; q('#demoseed').hidden = st.counts.students > 0; } catch (e) { stat.textContent = ''; }
+  q('#demotosave').onclick = async () => { const v = q('#demoto').value.trim();
+    try { must(await sb.from('settings').upsert({ key:'demo_text_to', value: v, updated_at:new Date().toISOString() })); S.settings.demo_text_to = v; toast(v ? 'Demo texts will go to ' + v : 'Demo texts turned off'); } catch (e) { toast(friendly(e), true); } };
+  q('#demoseed').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Loading…';
+    try { const r = await callEdge('demo-data', { action:'seed' }); toast(`Loaded ${r.students} students, ${r.drives} drives`); route(); } catch (x) { toast(friendly(x), true); e.target.disabled = false; e.target.textContent = 'Load demo data'; } };
+  q('#golive').onclick = () => modal({ title:'Go live', submit:'Delete demo data and go live', danger:true,
+    body: `<div class="alert"><div><b>This can't be undone.</b> Every sample student, class, drive, payment, document and demo login is deleted. Real accounts (yours and any staff you've added), settings and locations are kept.</div></div>
+      <p class="small">After this, every record is kept for 5 years and can't be deleted, and demo mode can't be turned back on. Then you can import your own data from Settings → Import.</p>
+      ${inp('confirm','Type GO LIVE to confirm','', 'text', 'autocomplete="off" required')}`,
+    onSubmit: async (d) => { if (String(d.confirm||'').trim().toUpperCase() !== 'GO LIVE') { toast('Type GO LIVE to confirm', true); return false; }
+      const r = await callEdge('demo-data', { action:'go_live', confirm: d.confirm });
+      S.settings.demo_mode = false; S.settings.went_live_at = new Date().toISOString();
+      toast(`You're live. Deleted ${r.students} sample students, ${r.drives} drives and ${r.files} files.`); route(); } });
+}
 PAGES.settings = async () => {
-  const pg = shell('Settings');
+  const pg = shell('Settings'); setTimeout(() => wireDemo(pg), 0);
   const st = S.settings;
   const profs = must(await sb.from('profiles').select('role, active'));
   const cnt = (roles) => profs.filter(p => roles.includes(p.role) && p.active).length;
-  pg.innerHTML = `<div class="card mb"><div class="hd"><h3>Users &amp; logins</h3><span class="sp"></span><a class="btn p" href="#/users">${ic('users')}Manage users</a></div>
+  pg.innerHTML = demoCard() + `<div class="card mb"><div class="hd"><h3>Users &amp; logins</h3><span class="sp"></span><a class="btn p" href="#/users">${ic('users')}Manage users</a></div>
     <div class="bd"><div class="grid g4 stats">${[['Admin',['admin']],['Teachers',['instructor']],['Parents',['parent']],['Students',['student']]].map(([l,r]) => `<a class="card stat" href="#/users?r=${r[0]}" style="color:inherit"><div class="l">${l}</div><div class="v">${cnt(r)}</div><div class="s">active logins</div></a>`).join('')}</div>
     <p class="small muted" style="margin:12px 0 0">Admin holds the master key: edit any login, reset passwords, turn logins on/off and log in as any user to see exactly what they see. Every action is recorded.</p></div></div>
     <div class="grid g2"><div class="card"><div class="hd"><h3>School policies</h3></div><div class="bd"><form id="sf">
