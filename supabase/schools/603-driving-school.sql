@@ -2,7 +2,8 @@
 insert into settings(key, value) values
  ('school_name', '"603 Driving School"'), ('staff_prefix', '"603"'), ('school_phone', '"(603) 584-3636"'), ('school_email', '"info@603drivingschool.com"'),
  ('venmo_handle', '"@driving603"'), ('sms_from_number', '"+19789534241"'), ('ghl_location_id', '"1QcM1KozuJSy3oQrufNE"'),
- ('project_url', '"https://pqrmufhmhxhsuoqbmtfw.supabase.co"')
+ ('project_url', '"https://pqrmufhmhxhsuoqbmtfw.supabase.co"'),
+ ('app_url', '"https://driveos-603.pages.dev/app.html"')
 on conflict (key) do update set value = excluded.value, updated_at = now();
 insert into locations(name, code, address) values
  ('Portsmouth','P','2456 Lafayette Road Unit 10, Portsmouth, NH 03801'), ('Dover','D','66 Third Street Suite 103, Dover, NH 03820'),
