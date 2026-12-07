@@ -935,16 +935,20 @@ PAGES.documents = async (tab = 'students', sub) => {
       const eds = [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
       const t = sess[0] ? `${fmtTime(sess[0].start_time)} – ${fmtTime(sess[0].end_time)}` : '';
       const rows = studs.map(s => `${s.last_name}, ${s.first_name}`);
-      const pad = Math.max(30, rows.length);
+      // side 1 holds 30 names; any more continue on side 2 ("CONTINUED FROM OTHER SIDE:"), as on the state form
+      const PER = 30, side1 = rows.slice(0, PER), side2 = rows.slice(PER);
+      const tbl = (list, from, pad) => `<table class="grid"><thead><tr><th style="width:36px">#</th><th>NAME OF STUDENT</th></tr></thead><tbody>${[...Array(Math.max(pad, list.length))].map((_,i) => `<tr><td>${from+i+1}</td><td>${esc(list[i]||'')}</td></tr>`).join('')}</tbody></table>`;
+      const foot = `<div class="foot2"><span>TTD Access: Relay NH 1-800-735-2964</span><span>DSMV 99 (Rev. 3/22)</span></div>`;
       printDoc(`DSMV 99 — ${c.code}`, `${stateHead('DRIVER EDUCATION ENROLLEE REPORT')}
         <table class="ff"><tr><td colspan="2"><span>Approved Driving School Name:</span> ${esc(SCHOOL().name)}</td></tr>
           <tr><td><span>Classroom Location:</span> ${esc(c.locations?.name||'')}</td><td><span>Classroom Address:</span> ${esc(c.locations?.address||'')}</td></tr>
           <tr><td colspan="2"><span>Name of Driver Educator(s):</span> ${esc(eds)}</td></tr>
           <tr><td><span>Course Started:</span> ${sess[0]?fmtD(sess[0].date):fmtD(c.start_date)}</td><td><span>Course Completed:</span> ${sess.length?fmtD(sess[sess.length-1].date):(c.end_date?fmtD(c.end_date):'')}</td></tr>
           <tr><td><span>Classroom Times:</span> ${esc(t)}</td><td><span>Class Dates:</span> ${esc(sess.map(x => new Date(x.date+'T12:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric'})).join(', '))}</td></tr></table>
-        <table class="grid"><thead><tr><th style="width:36px">#</th><th>NAME OF STUDENT</th></tr></thead><tbody>${[...Array(pad)].map((_,i) => `<tr><td>${i+1}</td><td>${esc(rows[i]||'')}</td></tr>`).join('')}</tbody></table>
-        <p class="cert">I certify that the above listed persons are presently enrolled in the Driver Education Course in the above named school.</p>
-        <div class="sig"><div>Signature of Driver Educator / School Official</div><div>Date</div></div><div class="foot">DSMV 99</div>`);
+        ${tbl(side1, 0, PER)}
+        <div class="sig"><div>Signature of Person in Charge</div><div>Date</div></div>
+        <div class="pen">Signed under penalty of unsworn falsification pursuant to RSA 641:3</div>${foot}
+        ${side2.length ? `<div class="pb"></div><div class="cont">CONTINUED FROM OTHER SIDE:</div>${tbl(side2, PER, 0)}${foot}` : ''}`);
     };
     const sel111 = dc.querySelector('#c111');
     const keepUrl = () => history.replaceState(null,'',`#/documents/state/${pickId||''}?m=${dc.querySelector('#mon').value}${c111?`&c=${c111}`:''}`);
@@ -1117,7 +1121,8 @@ function printDoc(title, html, landscape) {
     table{border-collapse:collapse;width:100%} .ff td{border:1px solid #000;padding:6px 8px;vertical-align:top} .ff span{font-weight:700;margin-right:4px}
     .grid{margin-top:10px} .grid th,.grid td{border:1px solid #000;padding:4px 6px;text-align:left;height:15px} .grid th{background:#eee;font-size:10.5px} .grid small{font-weight:400}
     .cert{margin-top:14px} .sig{display:flex;gap:30px;margin-top:34px} .sig div{border-top:1px solid #000;padding-top:3px;font-size:10px} .sig div:first-child{flex:3} .sig div:last-child{flex:1}
-    .foot{margin-top:10px;font-size:9.5px;text-align:right}</style></head><body>${html}<script>window.onload=()=>setTimeout(()=>window.print(),250)<\/script></body></html>`);
+    .foot{margin-top:10px;font-size:9.5px;text-align:right} .foot2{display:flex;justify-content:space-between;margin-top:14px;font-size:9.5px}
+    .pen{margin-top:4px;font-size:9.5px;font-style:italic} .pb{break-after:page;page-break-after:always} .cont{font-weight:700;font-size:12px;margin:0 0 6px}</style></head><body>${html}<script>window.onload=()=>setTimeout(()=>window.print(),250)<\/script></body></html>`);
   w.document.close();
 }
 // DSMV 210 overlay: fields printed onto the DMV's pre-printed green card. Positions are a starting point; calibrate with "Print alignment".
@@ -1610,10 +1615,10 @@ PAGES.class = async (id, tab, sub, step) => {
     ct.innerHTML = `<div class="grid g2"><div class="card"><div class="hd"><h3>DSMV 99 — Enrollee Report</h3></div><div class="bd">
         <p class="small">Must be typed and submitted to the DMV <b>before the 3rd class meeting</b> (Saf-C 3110.18).${third?` 3rd meeting: <b>${fmtDs(third.date)}</b>.`:''}</p>
         <p>${c.dsmv99_sent_at ? `<span class="badge green">Sent ${fmtD(c.dsmv99_sent_at)}</span>` : (third && daysUntil(third.date) <= 3 ? '<span class="badge red">Due now</span>' : '<span class="badge amber">Not sent</span>')}</p>
-        <div class="row"><button class="btn sm" id="p99">Print enrollee list</button>${isMgr() && !c.dsmv99_sent_at ? '<button class="btn sm p" id="m99">Mark as sent</button>':''}</div></div></div>
+        <div class="row"><button class="btn sm" id="p99">Print DSMV 99</button>${isMgr() && !c.dsmv99_sent_at ? '<button class="btn sm p" id="m99">Mark as sent</button>':''}</div></div></div>
       <div class="card"><div class="hd"><h3>Enrollment rules</h3></div><div class="bd small">
         <p>• No enrollment after the course starts (Saf-C 3110.09).</p><p>• Students must be 15 yrs 9 mos by the first class, or turn 16 by the last (Saf-C 3110.01).</p><p>• A student who doesn't finish may resume within 6 months of their last class (Saf-C 3110.08(c)).</p></div></div></div>`;
-    ct.querySelector('#p99').onclick = () => { const w = window.open('', '_blank'); w.document.write(`<html><head><title>DSMV 99 — ${esc(c.code)}</title><style>body{font-family:Arial;padding:30px}td,th{border:1px solid #999;padding:6px 10px;text-align:left}table{border-collapse:collapse;width:100%}</style></head><body><h2>Driver Education Enrollee Report — ${esc(SN())}</h2><p>Class: ${esc(c.code)} · Location: ${esc(c.locations?.name||'')} · Instructor: ${esc(staffName(c.instructor_id))}<br>Course: ${fmtD(c.start_date)} – ${fmtD(c.end_date)} · ${esc(c.meets||'')}</p><table><tr><th>#</th><th>Student name</th><th>Date of birth</th></tr>${students.map((s,i)=>`<tr><td>${i+1}</td><td>${esc(s.last_name)}, ${esc(s.first_name)}</td><td>${s.dob?fmtD(s.dob):''}</td></tr>`).join('')}</table><p style="margin-top:20px;font-size:12px">Transfer these names onto the official DSMV 99 form.</p></body></html>`); w.document.close(); w.print(); };
+    ct.querySelector('#p99').onclick = () => { location.hash = `#/documents/state/${id}`; };
     const m99 = ct.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.from('classes').update({ dsmv99_sent_at:new Date().toISOString() }).eq('id', id)); toast('Marked as sent'); route(); };
   }
 };
