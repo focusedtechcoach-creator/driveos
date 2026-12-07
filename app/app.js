@@ -48,7 +48,7 @@ const pct = (v, of) => Math.max(0, Math.min(100, Math.round((v||0)/of*100)));
 const bar = (v, of) => `<div class="bar ${v>=of?'done':''}"><i style="width:${pct(v,of)}%"></i></div>`;
 function toast(msg, bad){ const t=document.createElement('div'); t.className='toast'+(bad?' bad':''); t.textContent=msg; document.getElementById('toast-root').appendChild(t); setTimeout(()=>t.remove(), bad?6000:2600); }
 const must = (r) => { if (r.error) throw new Error(r.error.message); return r.data; };
-const friendly = (e) => String(e?.message||e).replace(/^.*?ERROR:\s*/,'').replace(/^(FORFEIT_DUE|RETENTION|LOCKED):\s*/,'');
+const friendly = (e) => String(e?.message||e).replace(/^.*?ERROR:\s*/,'').replace(/^(FORFEIT_DUE|RETENTION|LOCKED|DOCS_MISSING):\s*/,'');
 
 const ICON = {
   card:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
@@ -313,7 +313,7 @@ async function route() {
   const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
   const fn = PAGES[allowed.includes(page) ? page : defPage()];
   refreshCounts();
-  try { if (isMgr()) await loadPay(); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
+  try { await Promise.all([isMgr() ? loadPay() : null, isStaff() ? loadDocWait() : null]); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
   window.scrollTo(0,0);
 }
 function setCount(key, count) { S.counts[key] = count||0; document.querySelectorAll(`a[href="#/${key}"]`).forEach(a => { let c=a.querySelector('.cnt'); if(!count){c&&c.remove();return;} if(!c){c=document.createElement('span');c.className='cnt';a.appendChild(c);} c.textContent=count; }); }
@@ -348,6 +348,10 @@ const classChapters = (n) => OUTLINE.filter(o => o.class_no === n).map(o => o.la
 const passPct = () => Number(S.settings.passing_pct ?? 75);
 
 /* ---------------- shared data ---------------- */
+// Students missing required documents (not ticked and not scanned) — enrolled, but no green card until it's all in.
+async function loadDocWait() { if (!isStaff()) { S.docWait = {}; return; } try { const rows = must(await sb.rpc('docs_waiting')); S.docWait = Object.fromEntries(rows.map(r => [r.student_id, r.missing])); } catch (e) { S.docWait = S.docWait || {}; } }
+window.scanDocs = async (sid) => { try { const st = must(await sb.from('students').select('*').eq('id', sid).single()); studentDocs(st, () => route()); } catch (e) { toast(friendly(e), true); } };
+const docTag = (sid) => { const m = (S.docWait||{})[sid]; return m && m.length ? `<span class="st amber" title="Missing: ${esc(m.join(', '))}">Waiting for documents</span>` : ''; };
 async function loadPay() { if (!isMgr()) { S.pay = {}; return; } try { const rows = must(await sb.rpc('payment_status')); S.pay = Object.fromEntries(rows.map(r => [r.student_id, r])); } catch (e) { S.pay = {}; } }
 function payBadge(sid, full) { if (!isMgr()) return ''; const p = (S.pay||{})[sid]; if (!p || p.status === 'none') return '';
   const m = { paid:['green','Paid'], partial:['amber','Partially paid'], unpaid:['red','Not paid'] }[p.status];
@@ -922,7 +926,7 @@ PAGES.documents = async (tab = 'students', sub) => {
         return `<tr class="${live?'ac-green':ok?'ac-blue':'ac-grey'}"><td>${canPrint(s) ? `<input type="checkbox" data-pick="${s.id}" ${ok?'data-ready="1"':''} aria-label="Select ${esc(s.first_name)}">` : ''}</td>
           <td class="c-who"><a class="b" href="#/student/${s.id}">${esc(s.last_name)}, ${esc(s.first_name)}${s.middle_name?' '+esc(s.middle_name):''}</a><div class="sub">${miss.length?`<span class="red">Missing ${miss.join(', ')}</span>`:'DOB '+fmtDs(s.dob)}</div></td>
           <td>${hrs(p.classroom_min)} / ${hrs(p.btw_min)} / ${hrs(p.obs_min)}${p.essays_missing?`<div class="sub red">${p.essays_missing} essay(s) missing</div>`:''}</td>
-          <td>${live ? `<span class="st green">Issued ${fmtDs(live.issued_at)}</span>` : ok ? '<span class="st blue">Ready</span>' : '<span class="st">Not yet</span>'}</td>
+          <td>${live ? `<span class="st green">Issued ${fmtDs(live.issued_at)}</span>${live.docs_override ? '<div class="sub amber">Issued without all documents</div>' : ''}` : docTag(s.id) ? docTag(s.id) : ok ? '<span class="st blue">Ready</span>' : '<span class="st">Not yet</span>'}</td>
           <td>${live ? `<b>${esc(live.cert_no)}</b>` : '<span class="muted">—</span>'}${voided.length?`<div class="sub">Voided: ${voided.map(v => esc(v.cert_no)).join(', ')}</div>`:''}</td>
           <td class="c-act">${live ? `<button class="btn sm g" data-vo="${live.id}">Void &amp; reprint</button>` : canPrint(s) ? `<button class="btn sm ${ok?'p':''}" data-one="${s.id}">${ok?'Print':'Print anyway'}</button>` : ''}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students in this class.</div>'}</div></div>`;
     bindSel();
@@ -935,8 +939,15 @@ PAGES.documents = async (tab = 'students', sub) => {
       const bad = list.filter(s => missing(s).length); if (bad.length) return toast(`Fill in ${bad.map(s => `${s.first_name} (${missing(s).join(', ')})`).join('; ')} before printing.`, true);
       const short = list.filter(s => !ready(s));
       if (short.length && !confirm(`${short.map(s => s.first_name).join(', ')} ${short.length>1?'are':'is'} below the state minimum hours (30 / 10 / 6) in the app. Print anyway?`)) return;
-      if (!printGreen({ list, school: SCHOOL().name, started, ended, off })) return;
-      recordGreen({ list, prog, onDone: route });
+      const waiting = list.filter(s => ((S.docWait||{})[s.id] || []).length);
+      const print = (override = {}) => { if (!printGreen({ list, school: SCHOOL().name, started, ended, off })) return; recordGreen({ list, prog, onDone: route, override }); };
+      if (!waiting.length) return print();
+      modal({ title:'Waiting for documents', submit:'Issue anyway', danger:true,
+        body:`<p class="small">The green card can't be issued until every required document is in:</p>
+          <ul class="small" style="margin:0 0 12px 18px;padding:0">${waiting.map(s => `<li><b>${esc(s.first_name)} ${esc(s.last_name)}</b> — ${S.docWait[s.id].map(esc).join(', ')}</li>`).join('')}</ul>
+          ${txt('reason','To issue anyway, give a reason. It\'s saved on each student\'s record.','', 'required placeholder="e.g. Birth certificate seen in person; copy to follow"')}`,
+        onSubmit: async (d) => { const why = String(d.reason||'').trim(); if (why.length < 5) throw new Error('Please write a reason.');
+          const o = Object.fromEntries(waiting.map(s => [s.id, why])); setTimeout(() => print(o), 50); } });
     };
     dc.querySelectorAll('[data-one]').forEach(b => b.onclick = () => go([studs.find(s => s.id === b.dataset.one)]));
     const prs = dc.querySelector('#prs'); if (prs) prs.onclick = () => go(picks());
@@ -944,7 +955,7 @@ PAGES.documents = async (tab = 'students', sub) => {
       modal({ title:`Void green card ${g.cert_no}?`, danger:true, submit:'Void and reprint', body:`<p class="small">The number stays on record as voided. Then load a new green card and the app will print ${esc(s.first_name)}'s details again.</p>${inp('reason','Reason','', 'text','required placeholder="Name misspelled"')}`,
         onSubmit: async (d) => { must(await sb.from('green_cards').update({ status:'voided', void_reason:d.reason, voided_at:new Date().toISOString() }).eq('id', g.id));
           await sb.from('students').update({ status:'enrolled', completed_at:null }).eq('id', s.id); toast('Voided — load a new green card');
-          setTimeout(() => { if (printGreen({ list:[s], school: SCHOOL().name, started, ended, off })) recordGreen({ list:[s], prog, onDone: route }); else route(); }, 300); } }); });
+          setTimeout(() => { if (printGreen({ list:[s], school: SCHOOL().name, started, ended, off })) recordGreen({ list:[s], prog, onDone: route, override: g.docs_override ? { [s.id]: g.docs_override } : {} }); else route(); }, 300); } }); });
     dc.querySelector('#align').onclick = () => modal({ title:'Green card print alignment', submit:'Save',
       body:`<p class="small">Print a test on plain paper, hold it over a blank green card against a window, and nudge the text until it sits on the lines. Values are in millimetres (+ moves right / down).</p><div class="fr">${inp('x','Move right (mm)', off.x||0, 'number','step="0.5"')}${inp('y','Move down (mm)', off.y||0, 'number','step="0.5"')}</div><button type="button" class="btn" id="tp">Print test on plain paper</button>`,
       onOpen: (f) => f.querySelector('#tp').onclick = () => printGreen({ test:true, school: SCHOOL().name, off:{ x:Number(f.querySelector('[name=x]').value)||0, y:Number(f.querySelector('[name=y]').value)||0 } }),
@@ -952,8 +963,9 @@ PAGES.documents = async (tab = 'students', sub) => {
   }
 };
 
-async function studentDocs(s, onDone) {
-  const req = REQ_DOCS();
+async function studentDocs(s, onDone, opts = {}) {
+  const first = opts.first || [];
+  const req = REQ_DOCS().slice().sort((a, b) => (first.includes(b.key) ? 1 : 0) - (first.includes(a.key) ? 1 : 0));
   const load = async () => must(await sb.from('student_documents').select('*').eq('student_id', s.id).order('uploaded_at'));
   let docs = await load();
   const m = modal({ title:`${s.first_name} ${s.last_name} — documents`, wide:true, submit:'Done', body:'<div id="sdb"></div>', onSubmit: () => { onDone && onDone(); } });
@@ -1062,7 +1074,7 @@ function printGreen({ list = [], school, started, ended, off = {}, test }) {
   return true;
 }
 /* After printing: record the state's preprinted number (bottom-left) for each card. */
-function recordGreen({ list, prog, onDone }) {
+function recordGreen({ list, prog, onDone, override = {} }) {
   const norm = (v) => { const m = String(v||'').trim().toUpperCase().replace(/\s/g,'').match(/^G?(\d{6,7})$/); return m ? 'G' + m[1] : null; };
   const next = (v, i) => { const m = norm(v); if (!m) return ''; const n = m.slice(1); return 'G' + String(+n + i).padStart(n.length, '0'); };
   const many = list.length > 1;
@@ -1084,7 +1096,7 @@ function recordGreen({ list, prog, onDone }) {
       if (used.length) throw new Error(`Already on record: ${used.map(u => u.cert_no).join(', ')}. Each green card number can only be used once.`);
       const now = new Date().toISOString(); let ok = 0, vo = 0;
       for (const x of items) { const p = prog[x.s.id] || {};
-        const base = { student_id:x.s.id, cert_no:x.no, classroom_hours:Math.round((p.classroom_min||0)/6)/10, btw_hours:Math.round((p.btw_min||0)/6)/10, obs_hours:Math.round((p.obs_min||0)/6)/10, completed_on:localDate(), issued_by:S.profile.id, printed_at:now };
+        const base = { student_id:x.s.id, cert_no:x.no, classroom_hours:Math.round((p.classroom_min||0)/6)/10, btw_hours:Math.round((p.btw_min||0)/6)/10, obs_hours:Math.round((p.obs_min||0)/6)/10, completed_on:localDate(), issued_by:S.profile.id, docs_override: override[x.s.id] || null, printed_at:now };
         if (x.r === 'void') { must(await sb.from('green_cards').insert({ ...base, status:'voided', void_reason:'Misprinted', voided_at:now })); vo++; }
         else { must(await sb.from('green_cards').insert({ ...base, status:'issued' })); await sb.from('students').update({ status:'completed', completed_at:now }).eq('id', x.s.id); ok++; } }
       toast([ok && `${ok} green card${ok>1?'s':''} recorded`, vo && `${vo} voided — print ${vo>1?'them':'it'} again`].filter(Boolean).join(' · ') || 'Nothing saved');
@@ -1274,7 +1286,7 @@ PAGES.class = async (id, tab, sub, step) => {
           <td>${n === req.length ? '<span class="st green">✓ All</span>' : `<span class="st">${n} of ${req.length}</span>`}</td>
           <td>${x.payer === 'student' ? 'Student' : 'Parent'}</td>
           <td class="small">${iv.length ? iv.map(i => `${i.relation === 'parent' ? 'Parent' : 'Student'} ${i.claimed_at ? '✓' : '· sent'}`).join('<br>') : '<span class="muted">Not sent</span>'}</td>
-          <td>${pst ? `<span class="st ${pst.status==='paid'?'green':pst.status==='partial'?'blue':''}">${pst.status==='paid'?'Paid':pst.status==='none'?'—':money(pst.charged - pst.paid)+' due'}</span>` : '—'}</td>
+          <td>${pst ? `<span class="st ${pst.status==='paid'?'green':pst.status==='partial'?'blue':''}">${pst.status==='paid'?'Paid':pst.status==='none'?'—':money(pst.charged - pst.paid)+' due'}</span>` : '—'}${docTag(x.id)?'<div>'+docTag(x.id)+'</div>':''}</td>
           <td class="c-act"><button class="btn sm" data-ph="${x.id}">${ic('camera')}Photos</button><button class="btn sm g" data-ed="${x.id}">Edit</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students yet. Tap <b>Add student</b> as each one arrives.</div>'}</div></div>`;
     ct.querySelector('#ob').onclick = () => studentForm({ class_id: id, kind:'driver_ed' }, { onboard:true });
     ct.querySelectorAll('[data-ph]').forEach(b => b.onclick = () => studentDocs(students.find(x => x.id === b.dataset.ph), () => route()));
@@ -1531,7 +1543,7 @@ const ageOn = (dob, on = localDate()) => { if (!dob) return null; const b = new 
 const autoPayer = (kind, dob) => (kind === 'private' || (ageOn(dob) ?? 0) >= Number(S.settings.adult_age || 18)) ? 'student' : 'parent';
 function studentForm(s = {}, opts = {}) {
   const onboard = !!opts.onboard;
-  modal({ title: s.id ? 'Edit student' : onboard ? 'Day one — add student' : 'New student', wide:true, submit: onboard ? 'Save & take document photos' : 'Save', body: `
+  modal({ title: s.id ? 'Edit student' : onboard ? 'Day one — add student' : 'New student', wide:true, submit: (onboard || !s.id) ? 'Save & scan documents' : 'Save', body: `
     ${onboard ? '<div class="note"><div><b>Day-one check-in.</b> Fill in the student, confirm who pays, then take photos of their documents. The student and the payer each get a text with a link to set up their login.</div></div>' : ''}
     ${sel('kind','Type', [['driver_ed','Driver education student'],['private','Private drives only']], s.kind||'driver_ed')}
     <div class="fr3">${inp('first_name','First name', s.first_name||'', 'text','required')}${inp('middle_name','Middle name', s.middle_name||'')}${inp('last_name','Last name', s.last_name||'', 'text','required')}</div>
@@ -1576,7 +1588,9 @@ function studentForm(s = {}, opts = {}) {
         } catch (e) { toast(friendly(e), true); }
         setTimeout(() => studentDocs(r, () => route()), 150); return;
       }
-      location.hash = `#/student/${r.id}`; toast('Student saved'); route();
+      location.hash = `#/student/${r.id}`; toast('Student saved — scan the documents now or later');
+      const ticked = Object.entries(DOC_FLAG).filter(([k, f]) => f === 'policy' ? !!row.policy_signed_at : !!row[f]).map(([k]) => k);
+      setTimeout(() => studentDocs(r, () => route(), { first: ticked }), 400);
     } });
 }
 
@@ -1603,9 +1617,9 @@ PAGES.students = async () => {
       if (need && (s.kind!=='driver_ed' || (p.btw_min>=600 && p.obs_min>=360))) return false;
       return !q || [sname(s), s.phone, s.parent_name, s.parent_phone, s.classes?.code, s.email].join(' ').toLowerCase().includes(q); });
     pg.querySelector('#sl').innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Class · Instructor</th><th>Classroom</th><th>Behind wheel</th><th>Observation</th><th class="hide-m">Upcoming</th><th class="hide-m">Missed / essays</th>${isMgr()?'<th>Payment</th>':''}</tr></thead><tbody>${list.map(s => { const p = prog[s.id]||{};
-      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${sixTag(s)} ${s.status!=='enrolled'?`<span class="badge">${esc(s.status)}</span>`:''}<div>${townTag(s.city)}</div><div class="small muted">${esc(s.phone||'')}</div></td>
+      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${sixTag(s)} ${!isMgr()?docTag(s.id):''} ${s.status!=='enrolled'?`<span class="badge">${esc(s.status)}</span>`:''}<div>${townTag(s.city)}</div><div class="small muted">${esc(s.phone||'')}</div></td>
       <td>${s.kind==='private'?'<span class="badge">Private driver</span>':esc(s.classes?.code||'—')}<div class="small muted">${esc(staffName(s.classes?.instructor_id))}</div></td>
-      <td>${s.kind==='private'?'—':bar(p.classroom_min,1800)+`<span class="small">${hrs(p.classroom_min)}</span>`}</td><td>${bar(p.btw_min, s.kind==='private'?Math.max(p.btw_min,60):600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${s.kind==='private'?'—':bar(p.obs_min,360)+`<span class="small">${hrs(p.obs_min)}</span>`}</td><td class="hide-m">${p.scheduled_count?`<span class="badge blue">${p.scheduled_count} scheduled</span>`:'<span class="muted">—</span>'}</td><td class="hide-m">${p.chapters_absent?`<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed · ${p.essays_missing?p.essays_missing+' essay'+(p.essays_missing>1?'s':'')+' due':'essays in'}</span>`:'<span class="muted">—</span>'}</td>${isMgr()?`<td>${payBadge(s.id)||'<span class="muted">—</span>'}</td>`:''}</tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students match.</div>';
+      <td>${s.kind==='private'?'—':bar(p.classroom_min,1800)+`<span class="small">${hrs(p.classroom_min)}</span>`}</td><td>${bar(p.btw_min, s.kind==='private'?Math.max(p.btw_min,60):600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${s.kind==='private'?'—':bar(p.obs_min,360)+`<span class="small">${hrs(p.obs_min)}</span>`}</td><td class="hide-m">${p.scheduled_count?`<span class="badge blue">${p.scheduled_count} scheduled</span>`:'<span class="muted">—</span>'}</td><td class="hide-m">${p.chapters_absent?`<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed · ${p.essays_missing?p.essays_missing+' essay'+(p.essays_missing>1?'s':'')+' due':'essays in'}</span>`:'<span class="muted">—</span>'}</td>${isMgr()?`<td>${payBadge(s.id)||(docTag(s.id)?'':'<span class="muted">—</span>')}${docTag(s.id)?'<div>'+docTag(s.id)+'</div>':''}</td>`:''}</tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students match.</div>';
   };
   ['q','fc','fs','fn'].forEach(k => pg.querySelector('#'+k).addEventListener('input', draw)); draw();
 };
@@ -1632,9 +1646,10 @@ PAGES.student = async (id, tab='overview') => {
 
   if (tab === 'overview') {
     await loadOutline();
+    const waitDocs = (S.docWait||{})[id] || [];
     const [marks, forf] = await Promise.all([ sb.from('chapter_marks').select('*').eq('student_id', id).then(must),
       sb.from('lessons').select('id,starts_at,ends_at,cancel_reason,instructor_id').eq('student_id', id).eq('status','forfeit').order('starts_at', { ascending:false }).then(must) ]);
-    el.innerHTML = `<div class="grid g3 mb">
+    el.innerHTML = `${waitDocs.length ? `<div class="alert mb"><div><b>Waiting for documents:</b> ${waitDocs.map(esc).join(', ')}<div class="small">${esc(s.first_name)} can keep taking classes and drives, but can't get the green card until these are in.</div></div>${isStaff()?`<button class="btn sm p" onclick="scanDocs('${s.id}')">${ic('camera')}Scan</button>`:''}</div>` : ''}<div class="grid g3 mb">
       ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Classroom</div><div class="v">${hrs(prog.classroom_min)}<span class="small muted"> / 30h</span></div>${bar(prog.classroom_min,1800)}</div>`:''}
       <div class="card stat"><div class="l">Behind the wheel</div><div class="v">${hrs(prog.btw_min)}${s.kind==='driver_ed'?'<span class="small muted"> / 10h</span>':''}</div>${s.kind==='driver_ed'?bar(prog.btw_min,600):''}<div class="s">${prog.first_drive?`First drive ${fmtD(prog.first_drive)} · earliest finish ${fmtD(addDays(prog.first_drive,35))}`:'No drives yet'}</div></div>
       ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Observation</div><div class="v">${hrs(prog.obs_min)}<span class="small muted"> / 6h</span></div>${bar(prog.obs_min,360)}</div>`:''}</div>
