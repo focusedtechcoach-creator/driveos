@@ -534,3 +534,20 @@ h1 .six{font-size:13px;vertical-align:4px}
 .mps .chk.b{font-weight:650} .mpk{padding-left:22px;display:grid;gap:2px}
 .qlist li{margin-bottom:10px}
 .secl{margin:6px 0 4px;padding-left:18px;display:grid;gap:4px;font-size:13.5px}
+/* ---------- teach: lesson plan ---------- */
+.lp-bar{margin:-4px 0 10px} .lp-unit{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px} .lp-h{font-size:1.05em}
+.tsecs{display:grid;gap:8px;margin-top:10px}
+.tsec{border:1px solid var(--line2);border-radius:10px;background:#fff;overflow:hidden}
+.tsec summary{display:flex;align-items:center;gap:10px;padding:11px 12px;cursor:pointer;list-style:none}
+.tsec summary::-webkit-details-marker{display:none}
+.tsec summary::after{content:'›';margin-left:auto;font-size:20px;color:#9ca3af;transition:transform .15s}
+.tsec[open] summary::after{transform:rotate(90deg)} .tsec[open] summary{background:var(--panel);border-bottom:1px solid var(--line2)}
+.tsec .tt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.tck{flex:none;min-width:44px;text-align:center;font-size:12px;font-weight:700;padding:3px 6px;border-radius:99px;background:var(--panel);color:var(--ink2)}
+.tck.all{background:var(--green-l);color:var(--green)}
+.tpts{list-style:none;margin:0;padding:6px 12px 4px}
+.tpts li{padding:6px 0;border-bottom:1px dashed var(--line2)} .tpts li:last-child{border-bottom:0}
+.tpts label{display:flex;gap:10px;align-items:flex-start;cursor:pointer;line-height:1.45}
+.tpts input{margin-top:3px;width:18px;height:18px;flex:none}
+.tpts input:checked + span{color:var(--ink2);text-decoration:line-through;text-decoration-color:#cbd5e1}
+.tq{padding:8px 12px 12px;border-top:1px solid var(--line2);background:#fcfcfd} .tq ol{margin:6px 0 0;padding-left:20px} .tq li{margin-bottom:6px}

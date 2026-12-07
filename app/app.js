@@ -1518,20 +1518,16 @@ PAGES.class = async (id, tab, sub, step) => {
 
     if (teachStep === 'lesson') {
       await loadManual();
+      let lessonQs = []; try { lessonQs = must(await sb.from('question_bank').select('id,section_id,prompt,answer,answer_status').eq('active', true)); } catch (e) {}
       const lessonNotes = {}; try { must(await sb.from('unit_notes').select('*').in('unit_seq', tseqs.map(o => o.seq))).forEach(n => lessonNotes[n.unit_seq] = n.body); } catch (e) {}
       const absent = students.filter(x => tm.some(m => m.student_id === x.id && m.status === 'absent'));
       ct.innerHTML = teachHead + sessCard + `<div class="card mb"><div class="hd"><h3>Tonight's lesson</h3></div><div class="bd">
-          ${tseqs.length ? `<div class="lessonlist">${tseqs.map(o => `<div class="li"><div class="b">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}${o.title && !/^Textbook chapter/.test(o.title) ? ` <span class="muted">— ${esc(o.title)}</span>` : ''}</div>
-              ${(o.refs||[]).length ? `<div class="mt small b">NH Driver's Manual — cover tonight:</div><ul class="secl">${o.refs.slice().sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)).map(r => { const m = MANUAL.find(x => x.id === r); if (!m) return `<li>${esc(r)}</li>`;
-                const top = m.parent_id ? MANUAL.find(x => x.id === m.parent_id) : m; const kids = m.parent_id ? [] : manKids(m.id);
-                return `<li><b>${m.parent_id ? esc(m.id) + ' ' + esc(m.title) : 'Section ' + esc(m.id) + ' · ' + esc(m.title)}</b><span class="muted"> — Sec ${esc(top.id)} ${esc(top.title)}${top.page ? ', p. ' + top.page : ''}</span>${kids.length ? `<div class="small muted">${kids.map(k => esc(k.title)).join(' · ')}</div>` : ''}</li>`; }).join('')}</ul>` : `<div class="small muted mt">${isMgr() ? `This chapter isn't linked to NH Driver's Manual sections yet — <a href="#/curriculum">tag it in Curriculum</a> so its sections, reading and quiz questions show here.` : 'No manual sections are linked to this chapter yet.'}</div>`}
-              ${o.reading ? `<div class="small mt">📖 ${esc(o.reading)}</div>` : ''}${lessonNotes[o.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(lessonNotes[o.seq])}</div>` : ''}
-              <div class="small muted">${o.has_test ? `Quiz at the end · ${o.questions} questions` : 'No quiz for this one'}</div></div>`).join('')}</div>
-              ${tseqs.some(o => (o.refs||[]).length) ? `<button type="button" class="btn mt" id="pquiz">${ic('file')}Print a quiz from the question bank</button>` : ''}` : '<div class="muted">No chapters are set for this class number.</div>'}
+          ${tseqs.length ? lessonPlanHtml(tseqs, teachSess.id, lessonNotes, lessonQs) + (tseqs.some(o => (o.refs||[]).length) ? `<button type="button" class="btn mt" id="pquiz">${ic('file')}Print a quiz from the question bank</button>` : '') : '<div class="muted">No chapters are set for this class number.</div>'}
           ${teachSess.is_motorcycle ? '<div class="alert blue mt">Tonight includes the <b>45-minute motorcycle safety segment</b> (required by the state).</div>' : ''}
           ${teachSess.is_tractor_trailer ? '<div class="alert blue mt">Tonight includes the <b>45-minute tractor-trailer awareness segment</b> (required by the state).</div>' : ''}
           <div class="small mt">${attDone ? `<b>${here.length} of ${students.length}</b> students here.` : '<span class="red">Attendance hasn\'t been taken yet.</span>'}${absent.length ? ` Absent: ${absent.map(x => esc(sname(x))).join(', ')} — they'll owe a make-up essay.` : ''}</div></div>
         <div class="ft row"><span class="sp"></span>${testSeqs.length ? `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/quiz">Lesson done — record quiz grades</a>` : `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Lesson done — schedule drives</a>`}</div></div>`;
+      bindLessonPlan(ct, teachSess.id);
       const pq = ct.querySelector('#pquiz'); if (pq) pq.onclick = () => quizModal(tseqs, `Class ${teachSess.class_no} · ${classChapters(teachSess.class_no, id)}`);
       wireSess(); return;
     }
@@ -2630,6 +2626,42 @@ PAGES.questions = async (secId) => {
   drawQ();
 };
 
+
+// ---------- Teach: tonight's lesson plan, one expandable section per part of the manual ----------
+// whole-section refs open up into their subsections; teachers tick points as they cover them (saved on this device)
+const leavesOf = (refs) => { const out = []; (refs||[]).forEach(r => { const kids = manKids(r); (kids.length ? kids.map(k => k.id) : [r]).forEach(id => { if (!out.includes(id)) out.push(id); }); });
+  return out.sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)); };
+const lpKey = (sid) => 'teach:' + sid;
+const lpGet = (sid) => { try { return JSON.parse(localStorage.getItem(lpKey(sid)) || '{}'); } catch (e) { return {}; } };
+const lpSet = (sid, v) => { try { localStorage.setItem(lpKey(sid), JSON.stringify(v)); } catch (e) {} };
+function lessonPlanHtml(units, sid, notes, qs) {
+  const done = lpGet(sid); let total = 0, ticked = 0;
+  const body = units.map(o => {
+    const leaves = leavesOf(o.refs);
+    const secs = leaves.map(id => { const m = MANUAL.find(x => x.id === id); if (!m) return '';
+      const top = m.parent_id ? MANUAL.find(x => x.id === m.parent_id) : m; const pts = Array.isArray(m.points) ? m.points : [];
+      const myQs = id === '12' ? [] : (qs||[]).filter(q => q.section_id === id);
+      const n = pts.filter((_, i) => done[id + ':' + i]).length; total += pts.length; ticked += n;
+      return `<details class="tsec" data-leaf="${esc(id)}"><summary><span class="tck ${n && n === pts.length ? 'all' : ''}" data-cnt="${esc(id)}">${n}/${pts.length}</span>
+          <span class="tt"><b>${m.parent_id ? esc(m.id) + ' ' : ''}${esc(m.title)}</b><span class="small muted">Sec ${esc(top.id)} · ${esc(top.title)}${m.page || top.page ? ' · p. ' + (m.page || top.page) : ''}</span></span></summary>
+        <ul class="tpts">${pts.map((t, i) => `<li><label><input type="checkbox" data-pt="${esc(id)}:${i}" ${done[id + ':' + i] ? 'checked' : ''}><span>${esc(t)}</span></label></li>`).join('')}</ul>
+        ${myQs.length ? `<div class="tq"><div class="small b">Check understanding</div><ol>${myQs.map(q => `<li>${esc(q.prompt)}<div class="small muted">Answer: ${esc(q.answer || '—')}</div></li>`).join('')}</ol></div>` : ''}
+        ${id === '12' ? `<div class="tq small"><a href="#/questions">Open the question bank</a> for all 100 review questions.</div>` : ''}</details>`; }).join('');
+    return `<div class="lp-unit"><div class="b lp-h">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}${o.title && !/^Textbook chapter/.test(o.title) ? ` <span class="muted">— ${esc(o.title)}</span>` : ''}</div>
+      ${o.reading ? `<div class="small mt">📖 ${esc(o.reading)}</div>` : ''}${notes && notes[o.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(notes[o.seq])}</div>` : ''}
+      ${secs ? `<div class="tsecs">${secs}</div>` : `<div class="small muted mt">${isMgr() ? `This chapter isn't linked to NH Driver's Manual sections yet — <a href="#/curriculum">tag it in Curriculum</a> so its teaching points show here.` : 'No manual sections are linked to this chapter yet.'}</div>`}
+      <div class="small muted mt">${o.has_test ? `${o.is_final ? 'Final exam' : 'Quiz at the end'} · ${o.questions} questions` : 'No quiz for this one'}</div></div>`; }).join('');
+  return (total ? `<div class="row lp-bar"><span class="small"><b id="lpdone">${ticked}</b> of ${total} points covered</span><span class="sp"></span><button type="button" class="btn sm g" id="lpopen">Expand all</button><button type="button" class="btn sm g" id="lpclose">Collapse all</button></div>` : '') + body;
+}
+function bindLessonPlan(root, sid) {
+  const all = () => root.querySelectorAll('details.tsec');
+  const o = root.querySelector('#lpopen'), c = root.querySelector('#lpclose');
+  if (o) o.onclick = () => all().forEach(d => d.open = true); if (c) c.onclick = () => all().forEach(d => d.open = false);
+  root.querySelectorAll('[data-pt]').forEach(b => b.onchange = () => { const v = lpGet(sid); if (b.checked) v[b.dataset.pt] = 1; else delete v[b.dataset.pt]; lpSet(sid, v);
+    const leaf = b.dataset.pt.split(':')[0], boxes = root.querySelectorAll(`[data-pt^="${leaf}:"]`), n = [...boxes].filter(x => x.checked).length, cnt = root.querySelector(`[data-cnt="${leaf}"]`);
+    if (cnt) { cnt.textContent = `${n}/${boxes.length}`; cnt.classList.toggle('all', n === boxes.length); }
+    const d = root.querySelector('#lpdone'); if (d) d.textContent = root.querySelectorAll('[data-pt]:checked').length; });
+}
 // Class-night quiz: questions pulled from the bank for that night's manual sections.
 async function quizModal(units, title) {
   await loadManual();
