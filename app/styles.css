@@ -433,3 +433,9 @@ details.card>summary{list-style:none;cursor:pointer}details.card>summary::-webki
 .place .pl-l{flex:none;width:58px;color:var(--ink3);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.02em}
 .place a{color:var(--blue);text-decoration:none;min-width:0}.place a svg{width:13px;height:13px;vertical-align:-2px;margin-right:3px}
 .place b{font-weight:650}
+/* new class: day buttons + plan */
+.daypick{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.daypick .day{padding:12px 0;border:1px solid var(--line);border-radius:10px;background:#fff;font:inherit;font-weight:650;cursor:pointer;color:var(--ink2)}
+.daypick .day.on{background:var(--blue);border-color:var(--blue);color:#fff}
+.plan{padding:12px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line2);margin:4px 0 12px;line-height:1.5}
+.plan .red{color:var(--red)}.plan .amber{color:var(--amber)}
