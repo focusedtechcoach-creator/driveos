@@ -2023,7 +2023,7 @@ function payBox(due) {
     <div class="pb-part" style="display:none"><input class="i" type="number" id="pbamt" min="1" step="0.01" max="${due.toFixed(2)}" placeholder="Amount ($)" inputmode="decimal"></div>
     <div class="pb-sum"><div><span>Payment</span><b id="pbs1">${money(due)}</b></div><div><span>Card processing fee (${feePct()}%)</span><b id="pbs2">${money(due*feePct()/100)}</b></div><div class="tot"><span>Total charged to card</span><b id="pbs3">${money(due*(1+feePct()/100))}</b></div></div>
     <button class="btn p pb-btn" id="pbgo">${ic('card')} Pay now</button>
-    <div class="pb-alt">No fee for <b>Venmo, cash or check</b> — call <a href="tel:${SP().replace(/\D/g,'')}">${escSP()}</a> to arrange.</div>
+    <div class="pb-alt">No fee for <b>Venmo, cash or check</b> — call <a href="tel:${SP().replace(/\D/g,'')}">${esc(SP())}</a> to arrange.</div>
     <div class="small muted pb-note">Secure checkout by Square.</div></div>`;
 }
 function bindPayBox(root, due, studentId) {
@@ -2040,7 +2040,7 @@ function bindPayBox(root, due, studentId) {
     const fee = Math.round(amt*feePct())/100;
     modal({ title:'Confirm payment', submit:`Pay ${money(amt+fee)}`, body:`<p>Pay <b>${money(amt)}</b> toward ${esc(sname(S.curStudent))}'s account.</p>
       <div class="pb-sum"><div><span>Payment</span><b>${money(amt)}</b></div><div><span>Card processing fee (${feePct()}%)</span><b>${money(fee)}</b></div><div class="tot"><span>Total charged to card</span><b>${money(amt+fee)}</b></div></div>
-      <p class="small muted">Prefer Venmo, cash or check (no fee)? Cancel and call ${escSP()}.</p>
+      <p class="small muted">Prefer Venmo, cash or check (no fee)? Cancel and call ${esc(SP())}.</p>
       <p class="small muted">You'll finish on Square's secure checkout page, then come back here.</p>`,
       onSubmit: async () => { const r = await squareCheckout({ student_id: studentId, amount: amt }); location.href = r.url; return false; } });
   };
@@ -2072,7 +2072,7 @@ PAGES.home = async () => {
       ${handouts.length ? `<div class="card"><div class="hd"><h3>Class handouts</h3></div><div class="bd np">${handouts.map(h => `<div class="drv"><div class="inf"><div class="b">${ic('file')} ${esc(h.title)}</div><div class="s">${fmtDs(h.uploaded_at)}</div></div><div class="act"><button class="btn sm" data-ho="${esc(h.file_path)}">Open</button></div></div>`).join('')}</div></div>` : ''}
       ${canPay() ? `<div class="card"><div class="hd"><h3>Account</h3></div><div class="bd">${due > 0 ? payBox(due) : `<p>Balance due: <b style="color:var(--green)">${money(0)}</b> · <a href="#/billing">Details</a></p>`}<p class="small muted">Drives cancelled within 24 hours or missed are charged a $${S.settings.forfeit_fee??130} forfeit fee (school policy).</p></div></div>` : ''}
       <div class="card"><div class="hd"><h3>Instructors</h3></div><div class="bd np">${staff.length ? staff.map(t => `<div class="drv"><div class="avatar">${initials(stripPrefix(t.full_name))}</div><div class="inf"><div class="b">${esc(t.full_name)}</div><div class="s">${esc(t.area||'')}</div></div>${t.phone?`<div class="act"><a class="btn sm" href="tel:${String(t.phone).replace(/\D/g,'')}">Call</a><a class="btn sm" href="sms:${String(t.phone).replace(/\D/g,'')}">Text</a></div>`:''}</div>`).join('') : '<div class="empty">—</div>'}
-        <div class="small muted" style="padding:10px 16px">Office: <a href="tel:${tel(SP())}">${escSP()}</a> · Please change or cancel drives at least 24 hours ahead.</div></div></div></div>`;
+        <div class="small muted" style="padding:10px 16px">Office: <a href="tel:${tel(SP())}">${esc(SP())}</a> · Please change or cancel drives at least 24 hours ahead.</div></div></div></div>`;
   if (s.kind==='driver_ed') { const cs = chapterStrip(s, marks, false); pg.querySelector('#chs').innerHTML = cs.html; cs.bind(pg.querySelector('#chs')); }
   pg.querySelectorAll('[data-ho]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('class-docs', b.dataset.ho), '_blank'); } catch (e) { toast(friendly(e), true); } });
   bindPayBox(pg, due, s.id);
