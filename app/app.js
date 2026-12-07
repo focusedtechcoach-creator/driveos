@@ -1,6 +1,10 @@
 /* DriveOS — driving school management app (Supabase + vanilla JS). One codebase, one Supabase project per school. */
 (() => {
 const CFG = window.APP_CONFIG;
+// Password-reset links land here as #access_token=…&type=recovery (or #error=… if expired). Read it before the client clears the URL.
+const AUTH_HASH = new URLSearchParams(location.hash.replace(/^#/, '').includes('=') ? location.hash.slice(1) : '');
+let RECOVERY = AUTH_HASH.get('type') === 'recovery';
+const AUTH_ERR = AUTH_HASH.get('error_code') || AUTH_HASH.get('error') ? (AUTH_HASH.get('error_code') === 'otp_expired' ? 'That reset link has expired or was already used. Request a new one below.' : (AUTH_HASH.get('error_description') || 'That link didn\'t work.').replace(/\+/g, ' ')) : '';
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey);
 const TZ = CFG.timezone;
 const $app = document.getElementById('app');
@@ -161,76 +165,88 @@ function changePassword() {
 }
 function signOutOrReturn() { if (IMP()) return returnToMe(); sb.auth.signOut({ scope:'local' }); }
 
-/* Sign-in background: a lake at golden hour with a shoreline road and a student-driver car. Pure SVG + CSS, no downloads. */
-const loginScene = () => `<div class="scene" aria-hidden="true"><svg viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5fa8e0"/><stop offset=".55" stop-color="#a9d3ef"/><stop offset=".85" stop-color="#fde3c3"/><stop offset="1" stop-color="#ffd7a8"/></linearGradient>
-    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4b9bd0"/><stop offset=".5" stop-color="#2f7fb8"/><stop offset="1" stop-color="#1d5f93"/></linearGradient>
-    <radialGradient id="sun" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff8e6"/><stop offset=".35" stop-color="#ffe9b0" stop-opacity=".9"/><stop offset="1" stop-color="#ffd98a" stop-opacity="0"/></radialGradient>
-    <radialGradient id="glint" cx=".5" cy="0" r="1"><stop offset="0" stop-color="#fff4cf" stop-opacity=".85"/><stop offset=".6" stop-color="#fff4cf" stop-opacity=".15"/><stop offset="1" stop-color="#fff4cf" stop-opacity="0"/></radialGradient>
-    <clipPath id="water"><rect y="488" width="1600" height="222"/></clipPath>
-    <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5c9a4f"/><stop offset="1" stop-color="#3f7a3c"/></linearGradient>
-  </defs>
-  <rect width="1600" height="900" fill="url(#sky)"/>
-  <circle cx="1150" cy="430" r="170" fill="url(#sun)"/><circle cx="1150" cy="430" r="46" fill="#fff6dc"/>
-  <g class="clouds" fill="#fff" opacity=".85">
-    <g class="cl c1"><ellipse cx="220" cy="150" rx="90" ry="26"/><ellipse cx="270" cy="132" rx="60" ry="30"/><ellipse cx="180" cy="140" rx="50" ry="22"/></g>
-    <g class="cl c2"><ellipse cx="900" cy="110" rx="110" ry="24"/><ellipse cx="960" cy="94" rx="64" ry="28"/></g>
-    <g class="cl c3"><ellipse cx="1400" cy="210" rx="80" ry="20"/><ellipse cx="1440" cy="198" rx="46" ry="22"/></g>
-  </g>
-  <g class="birds" fill="none" stroke="#3a4a5c" stroke-width="2.2" stroke-linecap="round"><path d="M560 230 q8 -8 16 0 q8 -8 16 0"/><path d="M600 210 q6 -6 12 0 q6 -6 12 0"/><path d="M630 238 q5 -5 10 0 q5 -5 10 0"/></g>
-  <path d="M0 470 L120 400 L230 445 L380 350 L520 430 L640 380 L780 455 L900 395 L1040 450 L1180 410 L1300 455 L1450 380 L1600 440 L1600 480 L0 480Z" fill="#8ea7c6" opacity=".75"/>
-  <path d="M0 480 Q180 420 360 465 T720 455 T1080 470 T1440 450 T1600 465 L1600 490 L0 490Z" fill="#4f7f63"/>
-  <g fill="#3c6b4f"><path d="M70 482 l14 -46 l14 46z"/><path d="M110 484 l11 -36 l11 36z"/><path d="M300 478 l13 -42 l13 42z"/><path d="M1260 476 l14 -44 l14 44z"/><path d="M1300 480 l10 -32 l10 32z"/><path d="M1490 474 l15 -48 l15 48z"/></g>
-  <rect y="488" width="1600" height="222" fill="url(#lake)"/>
-  <path d="M0 488 Q180 520 360 498 T720 506 T1080 496 T1440 510 T1600 500 L1600 488Z" fill="#4f7f63" opacity=".35"/>
-  <ellipse cx="1150" cy="490" rx="80" ry="210" fill="url(#glint)" opacity=".55" clip-path="url(#water)"/>
-  <g class="waves" stroke="#d9efff" stroke-width="2" stroke-linecap="round" opacity=".55">
-    ${[[60,520],[260,560],[480,530],[700,590],[920,545],[1130,520],[1180,600],[1340,570],[140,640],[420,660],[820,640],[1040,665],[1460,630],[600,500],[1260,505]].map(([x,y],i) => `<path class="wv w${i%3}" d="M${x} ${y} h${30+((i*17)%40)}"/>`).join('')}
-  </g>
-  <g class="glints" fill="#fff6d6">${[[1120,520,26],[1170,548,18],[1100,580,30],[1190,610,14],[1130,640,22],[1160,672,16]].map(([x,y,w],i) => `<rect class="gl g${i%3}" x="${x}" y="${y}" width="${w}" height="3" rx="1.5"/>`).join('')}</g>
-  <g class="boat"><path d="M300 600 l40 0 l-6 9 l-28 0z" fill="#fff"/><path d="M318 598 l0 -42 l20 38z" fill="#f4f4f4"/><path d="M316 598 l0 -32 l-14 30z" fill="#e6533c"/></g>
-  <path d="M0 706 Q400 694 800 702 T1600 698 L1600 716 L0 716Z" fill="#e7d3a2"/>
-  <rect y="714" width="1600" height="96" fill="#3d4149"/>
-  <rect y="718" width="1600" height="3" fill="#e9e9e9" opacity=".8"/><rect y="803" width="1600" height="3" fill="#e9e9e9" opacity=".8"/>
-  <line class="lane" x1="-80" y1="761" x2="1680" y2="761" stroke="#f2c230" stroke-width="5" stroke-dasharray="46 34"/>
-  <g class="car"><g class="bob">
-    <ellipse cx="125" cy="790" rx="112" ry="8" fill="#000" opacity=".25"/>
-    <g transform="translate(5 700)">
-      <rect x="96" y="-14" width="76" height="17" rx="3" fill="#ffd23f" stroke="#c99a00"/><text x="134" y="-2.5" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-weight="700" font-size="8.5" fill="#1d2a52">STUDENT DRIVER</text>
-      <path d="M10 70 L10 50 Q12 40 30 38 L72 34 Q96 8 122 6 L166 6 Q186 6 202 30 L226 36 Q240 40 240 55 L240 70 Q240 77 232 77 L18 77 Q10 77 10 70Z" fill="#ffffff" stroke="#c9d2e3" stroke-width="1.5"/>
-      <path d="M84 34 Q102 14 123 12 L163 12 Q178 13 192 32Z" fill="#9cc6e6"/><rect x="136" y="12" width="5" height="22" fill="#fff"/>
-      <rect x="10" y="52" width="230" height="7" fill="#2f3f8f"/><rect x="10" y="59" width="230" height="3" fill="#d6312f"/>
-      <rect x="10" y="44" width="10" height="7" rx="2" fill="#fff3b0"/><rect x="233" y="44" width="7" height="8" rx="2" fill="#e23b3b"/>
-      <rect x="118" y="38" width="12" height="3" rx="1.5" fill="#8a96ad"/><rect x="170" y="38" width="12" height="3" rx="1.5" fill="#8a96ad"/>
-      ${[60,192].map(x => `<g transform="translate(${x} 77)"><circle r="19" fill="#22252b"/><g class="wheel"><circle r="10" fill="#c8ced8"/><path d="M0 -10 V10 M-10 0 H10 M-7 -7 L7 7 M-7 7 L7 -7" stroke="#7a8394" stroke-width="2"/></g><circle r="3" fill="#59606d"/></g>`).join('')}
-    </g></g></g>
-  <rect y="806" width="1600" height="94" fill="url(#grass)"/>
-  <g fill="#376d36">${[40,190,410,560,760,980,1120,1330,1520].map((x,i) => `<ellipse cx="${x}" cy="${842 + (i%3)*14}" rx="${40 + (i%2)*18}" ry="16"/>`).join('')}</g>
-  <g stroke="#7e6248" stroke-width="5"><line x1="0" y1="826" x2="1600" y2="826" stroke="#b9b2a5" stroke-width="4"/>${Array.from({length:17},(_,i) => `<line x1="${i*100+20}" y1="812" x2="${i*100+20}" y2="842"/>`).join('')}</g>
-</svg></div>`;
+/* Sign-in background: looping video of the Portsmouth waterfront (media/). Phones get a portrait cut; reduced-motion users get the still. */
+const loginScene = () => {
+  const phone = matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
+  const still = phone ? 'media/login-m.jpg' : 'media/login.jpg';
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return `<div class="scene" aria-hidden="true" style="background-image:url('${still}')">${calm ? '' : `<video autoplay muted loop playsinline preload="auto" poster="${still}" disablepictureinpicture><source src="${phone ? 'media/login-m.mp4' : 'media/login.mp4'}" type="video/mp4"></video>`}<div class="tint"></div></div>`;
+};
+const loginShell = (inner, foot = '') => `<div class="login">${loginScene()}<div class="box"><div class="logoplate"><img src="logo.png" alt="${esc(SN())}"></div>${inner}${foot ? `<div class="foot">${foot}</div>` : ''}</div></div>`;
+const officeLine = () => `Need help? Call the ${esc(SN())} office${SP() ? ` at <a href="tel:${tel(SP())}">${esc(SP())}</a>` : ''}.`;
 
 /* ---------------- auth ---------------- */
-async function renderLogin() {
+async function renderLogin(msg = '') {
+  if (RECOVERY) return renderNewPassword();
   let boot = false; try { boot = must(await sb.rpc('needs_bootstrap')); } catch(e) {}
-  $app.innerHTML = `<div class="login">${loginScene()}<div class="box"><div class="logoplate"><img src="logo.png" alt="${esc(SN())}"></div>
-    <div class="card"><form id="lf">
+  $app.innerHTML = loginShell(`<div class="card"><form id="lf">
       <h2>${boot ? 'Set up the first account' : 'Sign in'}</h2>
-      <p>${boot ? 'This creates the Developer account. It only appears once.' : 'Teachers, office staff, students and parents all use the same sign-in.'}</p>
+      ${boot ? '<p>This creates the Developer account. It only appears once.</p>' : ''}
+      ${msg || AUTH_ERR ? `<div class="note sm"><div>${esc(msg || AUTH_ERR)}</div></div>` : ''}
       ${boot ? inp('full_name','Your name','', 'text','required') : ''}
       ${inp('email','Email','', 'email','required autocomplete="username"')}
       ${inp('password','Password','', 'password','required autocomplete="'+(boot?'new-password':'current-password')+'"')}
+      ${boot ? '' : '<div class="forgot"><a href="#" id="fpw">Forgot password?</a></div>'}
       <button class="btn p" style="width:100%;justify-content:center;padding:10px" type="submit">${boot?'Create Developer account':'Sign in'}</button>
       <div class="err" id="lerr"></div>
-    </form></div>
-    
-    <div class="foot">Forgot your password? Contact the ${esc(SN())} office${SP() ? ` at <a href="tel:${tel(SP())}">${esc(SP())}</a>` : ""}.</div></div></div>`;
+    </form></div>`, officeLine());
+  const fpw = document.getElementById('fpw');
+  if (fpw) fpw.onclick = (e) => { e.preventDefault(); renderForgot(document.querySelector('[name=email]').value); };
   document.getElementById('lf').onsubmit = async (e) => {
     e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target)); const err = document.getElementById('lerr'); err.textContent='';
     try {
       if (boot) await callFn({ action:'bootstrap', ...fd });
       const { error } = await sb.auth.signInWithPassword({ email: fd.email, password: fd.password });
       if (error) throw error; start();
+    } catch (x) { err.textContent = friendly(x); }
+  };
+}
+
+// Step 1 of a reset: Supabase emails a one-time link that comes back to this page.
+function renderForgot(email = '') {
+  $app.innerHTML = loginShell(`<div class="card"><form id="ff">
+      <h2>Reset your password</h2>
+      <p>Enter the email you sign in with. We'll email you a link to choose a new password.</p>
+      ${inp('email','Email', email, 'email','required autocomplete="username"')}
+      <button class="btn p" style="width:100%;justify-content:center;padding:10px" type="submit">Email me a reset link</button>
+      <div class="err" id="ferr"></div>
+      <div class="forgot c"><a href="#" id="back">Back to sign in</a></div>
+    </form></div>`, officeLine());
+  document.getElementById('back').onclick = (e) => { e.preventDefault(); renderLogin(); };
+  document.getElementById('ff').onsubmit = async (e) => {
+    e.preventDefault(); const em = String(new FormData(e.target).get('email') || '').trim(); const btn = e.target.querySelector('button[type=submit]'); const err = document.getElementById('ferr'); err.textContent = '';
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const { error } = await sb.auth.resetPasswordForEmail(em, { redirectTo: `${location.origin}/app.html` });
+      if (error) throw error;
+      e.target.innerHTML = `<h2>Check your email</h2><p>If <b>${esc(em)}</b> has a login, a reset link is on its way. It works once and expires in 1 hour. Check your spam folder if you don't see it in a few minutes.</p>
+        <button type="button" class="btn" style="width:100%;justify-content:center" id="back2">Back to sign in</button>`;
+      document.getElementById('back2').onclick = () => renderLogin();
+    } catch (x) {
+      btn.disabled = false; btn.textContent = 'Email me a reset link';
+      err.textContent = /rate|too many|seconds/i.test(x.message || '') ? 'Too many reset emails were sent just now. Wait a few minutes and try again.' : friendly(x);
+    }
+  };
+}
+
+// Step 2: the emailed link signs the person in for this one purpose; they choose a new password here.
+async function renderNewPassword() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { RECOVERY = false; return renderLogin('That reset link has expired or was already used. Request a new one below.'); }
+  $app.innerHTML = loginShell(`<div class="card"><form id="nf">
+      <h2>Choose a new password</h2>
+      <p>For <b>${esc(session.user.email || '')}</b>. Use at least 8 characters.</p>
+      ${inp('p1','New password','', 'password','required autocomplete="new-password" minlength="8"')}
+      ${inp('p2','Type it again','', 'password','required autocomplete="new-password"')}
+      <button class="btn p" style="width:100%;justify-content:center;padding:10px" type="submit">Save and sign in</button>
+      <div class="err" id="nerr"></div>
+    </form></div>`, officeLine());
+  document.getElementById('nf').onsubmit = async (e) => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); const err = document.getElementById('nerr'); err.textContent = '';
+    if ((d.p1||'').length < 8) return err.textContent = 'Use at least 8 characters.';
+    if (d.p1 !== d.p2) return err.textContent = 'The two passwords don\'t match.';
+    try { const { error } = await sb.auth.updateUser({ password: d.p1 }); if (error) throw error;
+      RECOVERY = false; history.replaceState(null, '', location.pathname + '#/'); toast('Password saved — you\'re signed in'); start();
     } catch (x) { err.textContent = friendly(x); }
   };
 }
@@ -302,6 +318,7 @@ async function start() {
   const jm = location.hash.match(/^#\/join\/([0-9a-f-]{36})/i); if (jm) return renderJoin(jm[1]);
   const lm = location.hash.match(/^#\/(f|pay)\/([0-9a-f-]{36})/i); if (lm) return renderLink(lm[1] === 'f' ? 'forfeit' : 'pay', lm[2]);
   const { data: { session } } = await sb.auth.getSession();
+  if (RECOVERY) return renderNewPassword();
   if (!session) return renderLogin();
   const { data: prof } = await sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
   if (!prof || !prof.active) { await sb.auth.signOut(); $app.innerHTML=''; toast('This account is not active. Contact the office.', true); return renderLogin(); }
@@ -321,7 +338,7 @@ async function start() {
   }
   window.onhashchange = () => { const m = document.getElementById('modal-root'); if (m) m.innerHTML = ''; route(); }; route();
 }
-sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { S.profile = null; renderLogin(); } });
+sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') { RECOVERY = true; setTimeout(renderNewPassword, 0); } else if (ev === 'SIGNED_OUT') { S.profile = null; renderLogin(); } });
 
 /* ---------------- shell & routing ---------------- */
 function navItems() {

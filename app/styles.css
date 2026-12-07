@@ -487,31 +487,21 @@ h1 .six{font-size:13px;vertical-align:4px}
 .team{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.team>.small{margin-right:4px}
 .tchip{padding:4px 10px;border-radius:99px;background:var(--blue-l);color:var(--blue-d);font-weight:600;font-size:13px}.tchip i{font-style:normal;font-weight:500;opacity:.7;font-size:11px}
 
-/* ---- sign-in scene ---- */
-.login{position:relative;overflow:hidden;background:#a9d3ef;align-items:start;padding-top:max(24px,6vh);padding-bottom:180px}
-.login .scene{position:fixed;inset:0;z-index:0} .login .scene svg{width:100%;height:100%;display:block}
+/* ---- sign-in: video background ---- */
+.login{position:relative;overflow:hidden;background:#20344d;align-items:start;grid-template-columns:minmax(0,1fr);justify-items:center;padding-top:max(24px,7vh);padding-bottom:40px}
+.login .scene{position:fixed;inset:0;z-index:0;background:#20344d center/cover no-repeat}
+.login .scene video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+/* soft wash so the logo and form sit naturally on the footage: lighter sky behind the logo, deeper water at the bottom */
+.login .scene .tint{position:absolute;inset:0;background:
+  radial-gradient(ellipse 60% 45% at 50% 30%,rgba(255,255,255,.28),rgba(255,255,255,0) 70%),
+  linear-gradient(180deg,rgba(255,255,255,.18) 0%,rgba(18,36,64,.05) 45%,rgba(18,36,64,.45) 100%)}
 .login .box{position:relative;z-index:1}
 .login .logoplate{background:none;padding:0;margin:0 auto 20px;width:max-content;max-width:100%}
-.login .logoplate img{filter:drop-shadow(0 0 2px rgba(255,255,255,.95)) drop-shadow(0 0 8px rgba(255,255,255,.85)) drop-shadow(0 2px 18px rgba(255,255,255,.6))}
-.login .logoplate img,.login .box .logoplate img{width:260px;max-width:100%;margin:0}
-.login .card{background:rgba(255,255,255,.9);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.7);box-shadow:0 18px 50px rgba(20,40,80,.25)}
-.login .foot{background:rgba(255,255,255,.82);border-radius:999px;padding:8px 14px;color:var(--ink2);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
-.scene .car{animation:drive 17s linear infinite}
-.scene .bob{animation:bob .45s ease-in-out infinite alternate}
-.scene .wheel{animation:spin .5s linear infinite;transform-box:fill-box;transform-origin:center}
-.scene .cl{animation:drift 90s linear infinite} .scene .c2{animation-duration:120s;animation-delay:-40s} .scene .c3{animation-duration:150s;animation-delay:-90s}
-.scene .wv{animation:wave 5s ease-in-out infinite alternate} .scene .w1{animation-delay:-1.7s} .scene .w2{animation-delay:-3.3s}
-.scene .gl{animation:glint 2.6s ease-in-out infinite} .scene .g1{animation-delay:-.9s} .scene .g2{animation-delay:-1.8s}
-.scene .boat{animation:boat 6s ease-in-out infinite alternate}
-.scene .birds{animation:birds 40s linear infinite}
-@keyframes drive{from{transform:translateX(1900px)}to{transform:translateX(-300px)}}
-@keyframes bob{from{transform:translateY(0)}to{transform:translateY(-1.5px)}}
-@keyframes spin{to{transform:rotate(-360deg)}}
-@keyframes drift{from{transform:translateX(-400px)}to{transform:translateX(1800px)}}
-@keyframes wave{from{transform:translateX(-14px);opacity:.25}to{transform:translateX(14px);opacity:.8}}
-@keyframes glint{0%,100%{opacity:.15}50%{opacity:.95}}
-@keyframes boat{from{transform:translate(0,0) rotate(-1deg)}to{transform:translate(60px,3px) rotate(1deg)}}
-@keyframes birds{from{transform:translate(-700px,40px)}to{transform:translate(1300px,-30px)}}
-@media (prefers-reduced-motion: reduce){.scene *{animation:none!important}.scene .car{transform:translateX(1200px)}}
-@keyframes drive-m{from{transform:translateX(1030px)}to{transform:translateX(330px)}}
-@media (max-width:640px){.scene .car{animation:drive-m 6s linear infinite}.login{padding-bottom:140px}.login .logoplate img,.login .box .logoplate img{width:220px}}
+.login .logoplate img,.login .box .logoplate img{width:270px;max-width:100%;margin:0;filter:drop-shadow(0 0 2px rgba(255,255,255,.95)) drop-shadow(0 0 10px rgba(255,255,255,.8)) drop-shadow(0 2px 22px rgba(255,255,255,.55))}
+.login .card{background:rgba(255,255,255,.82);-webkit-backdrop-filter:blur(14px) saturate(1.2);backdrop-filter:blur(14px) saturate(1.2);border:1px solid rgba(255,255,255,.65);box-shadow:0 20px 60px rgba(10,25,50,.35);border-radius:18px}
+.login .card .i{background:rgba(255,255,255,.92)}
+.login .forgot{text-align:right;margin:-4px 0 14px;font-size:13px} .login .forgot.c{text-align:center;margin:14px 0 0}
+.login .forgot a{color:var(--blue);font-weight:600;text-decoration:none} .login .forgot a:hover{text-decoration:underline}
+.login .note.sm{font-size:13px;margin-bottom:12px}
+.login .foot{background:rgba(255,255,255,.78);border-radius:999px;padding:8px 16px;color:var(--ink2);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);width:fit-content;max-width:100%;margin:16px auto 0;text-align:center}
+@media (max-width:640px){.login{padding-top:max(20px,5vh)}.login .logoplate img,.login .box .logoplate img{width:230px}.login .foot{border-radius:14px}}
