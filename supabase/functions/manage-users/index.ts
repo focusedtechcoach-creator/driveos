@@ -1,4 +1,5 @@
-// DriveOS — user accounts. Roles: developer, admin (Office = Admin), instructor (Teacher), student, parent.
+// DriveOS — user accounts. Roles: developer, admin (teaches + full rights), office (full rights, office view), instructor (Teacher), student, parent.
+// Staff accounts are created here; student/parent logins only come from onboarding (invite links) or a student's record.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = {
@@ -12,7 +13,7 @@ const json = (body: unknown, status = 200) =>
 const URL_ = Deno.env.get("SUPABASE_URL")!;
 const admin = createClient(URL_, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 
-const STAFF = ["admin", "instructor"];
+const STAFF = ["admin", "office", "instructor"];
 const PORTAL = ["student", "parent"];
 
 async function setting(key: string, dflt = "") {
@@ -41,7 +42,7 @@ async function createAuthUser(email: string, password: string, full_name: string
 function canManage(me: any, t: any) {
   if (!t || t.id === me.id) return false;
   if (me.role === "developer") return true;
-  if (me.role === "admin") return t.role !== "developer";
+  if (me.role === "admin" || me.role === "office") return t.role !== "developer";
   return false;
 }
 async function log(me: any, target: any, action: string, extra: Record<string, unknown> = {}) {
@@ -108,7 +109,7 @@ Deno.serve(async (req) => {
 
     const me = await caller(req);
     if (!me) return json({ error: "Not signed in." }, 401);
-    const isAdmin = ["developer", "admin"].includes(me.role);
+    const isAdmin = ["developer", "admin", "office"].includes(me.role);
     const isStaff = isAdmin || me.role === "instructor";
     const target = b.profile_id ? (await admin.from("profiles").select("*").eq("id", b.profile_id).maybeSingle()).data : null;
 
@@ -163,13 +164,13 @@ Deno.serve(async (req) => {
     }
 
     if (action === "create_staff") {
-      if (!isAdmin) return json({ error: "Only an Admin can add teachers or admins." }, 403);
+      if (!isAdmin) return json({ error: "Only Admin or Office can add staff accounts." }, 403);
       if (!STAFF.includes(b.role)) return json({ error: "Invalid role." }, 400);
       if (!b.email || !b.password || b.password.length < 8) return json({ error: "Email and a temporary password of 8+ characters are required." }, 400);
       const u = await createAuthUser(b.email, b.password, b.full_name);
       const { error } = await admin.from("profiles").insert({ id: u.id, role: b.role, full_name: b.full_name, email: b.email, phone: b.phone || null });
       if (error) throw new Error(error.message);
-      if (b.role === "instructor") {
+      if (b.role === "instructor" || b.role === "admin") {
         await admin.from("instructors").insert({ profile_id: u.id, cert_number: b.cert_number || null, license_active_date: b.license_active_date || null, license_expires: b.license_expires || null, cert_type: b.cert_type || "standard" });
       }
       await admin.from("pay_rates").insert({ profile_id: u.id });

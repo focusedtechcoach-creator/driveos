@@ -16,7 +16,7 @@ const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE
 const BUCKETS = ["student-docs", "class-docs", "records"];
 
 const DEMO_USERS: Record<string, { name: string; role: string; phone: string }> = {
-  admin: { name: "Kelly Morgan", role: "admin", phone: "(603) 555-0170" },
+  admin: { name: "Kelly Morgan", role: "office", phone: "(603) 555-0170" },
   sarah: { name: "Sarah Cole", role: "instructor", phone: "(603) 555-0171" },
   mike: { name: "Mike Russo", role: "instructor", phone: "(603) 555-0172" },
   jen: { name: "Jen Alvarez", role: "instructor", phone: "(603) 555-0173" },
@@ -130,7 +130,7 @@ Deno.serve(async (req) => {
       viaKey = !!data && data.seed_key === key;
     }
     const me = viaKey ? null : await caller(req);
-    const isAdmin = viaKey || (me && ["developer", "admin"].includes(me.role) && !me.is_demo);
+    const isAdmin = viaKey || (me && ["developer", "admin", "office"].includes(me.role) && !me.is_demo);
     if (!isAdmin) return json({ error: "Only an Admin can do this." }, 403);
 
     if (b.action === "status") {

@@ -417,3 +417,19 @@ label.btn.busy{opacity:.55;pointer-events:none} label.btn.busy::after{content:" 
 .steps a.on b{background:var(--blue,#3a53b4);color:#fff}
 .lessonlist{display:grid;gap:8px}.lessonlist .li{padding:12px 14px;border:1px solid var(--line);border-radius:10px}
 @media (max-width:700px){.steps{grid-template-columns:repeat(2,1fr)}.steps a{padding:10px}}
+/* simple home screens */
+.hero{display:flex;align-items:center;gap:14px;padding:14px 16px;color:inherit;text-decoration:none;border:1px solid var(--blue);box-shadow:0 0 0 3px var(--blue-l)}
+.hero .inf{flex:1;min-width:0}.hero .b{font-size:1.1em}.hero .cno{flex:none}
+.pill-link{display:flex;align-items:center;gap:10px;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:#fff;color:inherit;text-decoration:none;font-weight:550}
+.pill-link.warn{background:var(--amber-l);border-color:#f1d9b0}
+@media (max-width:700px){.hero{flex-wrap:wrap}.hero .btn{width:100%;justify-content:center}}
+.big-when{font-size:1.25em;font-weight:700;margin-bottom:2px}
+.prow{display:grid;grid-template-columns:90px 1fr auto;align-items:center;gap:10px;padding:6px 0}.prow .bar{margin:0}.prow b{white-space:nowrap}
+.li-btn{display:flex;align-items:center;gap:10px;width:100%;padding:12px 16px;border:0;border-top:1px solid var(--line2);background:none;font:inherit;text-align:left;cursor:pointer}.li-btn:first-child{border-top:0}
+details.card>summary{list-style:none;cursor:pointer}details.card>summary::-webkit-details-marker{display:none}details.card>summary h3::after{content:' ›';color:var(--ink3)}details.card[open]>summary h3::after{content:' ⌄'}
+.center{text-align:center}
+/* pickup / drop-off */
+.place{display:flex;gap:6px;align-items:baseline;font-size:12.5px;margin-top:3px;line-height:1.35}
+.place .pl-l{flex:none;width:58px;color:var(--ink3);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.02em}
+.place a{color:var(--blue);text-decoration:none;min-width:0}.place a svg{width:13px;height:13px;vertical-align:-2px;margin-right:3px}
+.place b{font-weight:650}

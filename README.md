@@ -8,7 +8,8 @@ One codebase, **one Supabase project per school**. Everything school-specific (n
 
 | Role | Can do |
 |---|---|
-| Admin (also the office) | Everything, including records, users, settings and graduated-record corrections |
+| Admin | Everything, and also teaches — opens on the teacher view |
+| Office | Everything — opens on the office dashboard |
 | Teacher | Day-one onboarding, drives for any student with any instructor, attendance, grades, state forms, recording cash/Venmo/check. Sees own classes first, can open others |
 | Student | Schedules and cancels their own drives, messages |
 | Parent | Payments only |
@@ -24,7 +25,7 @@ Adult (18+) and private-drive students are their own payer and get Payments in t
 
 ## Set up a new school
 
-1. Create a Supabase project. Run `supabase/migrations/0001`–`0008` in order.
+1. Create a Supabase project. Run `supabase/migrations/0001`–`0010` in order (0009 is two steps — see the file).
 2. Copy `supabase/schools/603-driving-school.sql`, change the values, and run it. Set `project_url` and `app_url`.
 3. Deploy the edge functions (`manage-users`, `send-texts`, `square-checkout`, `square-webhook`, `demo-data`) with JWT verification **off** (each one checks sign-in itself).
 4. Add secrets in Supabase → Edge Functions → Secrets (never commit them):
