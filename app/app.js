@@ -398,7 +398,7 @@ async function route() {
   try { await Promise.all([isMgr() ? loadPay() : null, isStaff() ? loadDocWait() : null]); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
   window.scrollTo(0,0);
 }
-function setCount(key, count) { S.counts[key] = count||0; document.querySelectorAll(`a[href="#/${key}"]`).forEach(a => { let c=a.querySelector('.cnt'); if(!count){c&&c.remove();return;} if(!c){c=document.createElement('span');c.className='cnt';a.appendChild(c);} c.textContent=count; }); }
+function setCount(key, count) { S.counts[key] = count||0; document.querySelectorAll(`a[href="#/${key}"]`).forEach(a => { if (a.closest('.tabs')) return; let c=a.querySelector('.cnt'); if(!count){c&&c.remove();return;} if(!c){c=document.createElement('span');c.className='cnt';a.appendChild(c);} c.textContent=count; }); }
 async function refreshCounts() {
   if (!isStaff()) return;
   const { count } = await sb.from('drive_requests').select('*', { count:'exact', head:true }).eq('status','open').is('handled_by', null);
@@ -2090,7 +2090,8 @@ PAGES.messages = async (kind, other) => {
   if (!isStaff()) return portalMessages();
   const pg = shell('Inbox', `<button class="btn" id="nm">${ic('plus')}<span class="hide-m">Message staff</span></button>`);
   document.getElementById('nm').onclick = () => modal({ title:'Message a staff member', body: sel('to','To', S.staff.filter(p=>p.active && p.id!==S.profile.id).map(p=>[p.id, `${p.full_name} (${ROLE_LABEL[p.role]})`])), submit:'Open', onSubmit: (d) => { location.hash = `#/messages/dm/${d.to}`; } });
-  if (kind === 'dm' && other) { pg.innerHTML = `<p><a href="#/messages/chat">← Back to inbox</a></p><h3 style="margin:0 0 10px">${esc(staffName(other))}</h3><div id="tv"></div>`; return threadView(pg.querySelector('#tv'), { recipient_id: other }, 'Staff-only conversation.'); }
+  if (kind === 'dm' && other) { let nm = S.staffMap[other]?.full_name; if (!nm) { try { nm = must(await sb.rpc('sender_names', { ids:[other] }))[0]?.full_name; } catch (e) {} }
+    pg.innerHTML = `<p><a href="#/messages/chat">← Back to inbox</a></p><h3 style="margin:0 0 10px">${esc(nm || 'Staff member')}</h3><div id="tv"></div>`; return threadView(pg.querySelector('#tv'), { recipient_id: other }, 'Staff-only conversation.'); }
   const tab = kind === 'chat' ? 'chat' : 'req';
   pg.innerHTML = `<div class="tabs"><a href="#/messages" class="${tab==='req'?'on':''}">Drive requests${S.counts.messages?` <span class="tabn">${S.counts.messages}</span>`:''}</a><a href="#/messages/chat" class="${tab==='chat'?'on':''}">Messages</a></div><div id="ib"></div>`;
   const el = pg.querySelector('#ib');
@@ -2099,7 +2100,10 @@ PAGES.messages = async (kind, other) => {
   const msgs = must(await sb.from('messages').select('*, students(first_name,last_name,city)').order('created_at', { ascending:false }).limit(300));
   const threads = new Map();
   msgs.forEach(m => { const k = m.student_id ? 's:'+m.student_id : 'd:'+(m.sender_id===S.profile.id?m.recipient_id:m.sender_id); if (!threads.has(k)) threads.set(k, m); });
-  el.innerHTML = `<div class="card"><div class="bd np">${threads.size ? [...threads.entries()].map(([k,m]) => { const isS = k.startsWith('s:'); const who = isS ? sname(m.students) : staffName(k.slice(2));
+  const unknown = [...threads.keys()].filter(k => k.startsWith('d:') && !S.staffMap[k.slice(2)]).map(k => k.slice(2));
+  const extra = unknown.length ? Object.fromEntries(must(await sb.rpc('sender_names', { ids: unknown })).map(r => [r.id, r.full_name])) : {};
+  const dmName = (id) => S.staffMap[id]?.full_name || extra[id] || 'Staff member';
+  el.innerHTML = `<div class="card"><div class="bd np">${threads.size ? [...threads.entries()].map(([k,m]) => { const isS = k.startsWith('s:'); const who = isS ? sname(m.students) : dmName(k.slice(2));
     return `<a class="mrow" href="${isS?`#/student/${m.student_id}/messages`:`#/messages/dm/${k.slice(2)}`}"><div class="avatar" style="background:${isS?'var(--blue)':'var(--ink2)'}">${initials(who)}</div><div class="inf"><div class="row" style="gap:6px"><b>${esc(who)}</b>${isS?townTag(m.students?.city):'<span class="badge">Staff</span>'}${isS && S.forf?.[m.student_id] ? `<span class="st red">Forfeit unpaid ${money(S.forf[m.student_id])}</span>`:''}<span class="sp"></span><span class="small muted">${fmtDs(m.created_at)}</span></div><div class="small muted ell">${esc(m.body)}</div></div></a>`; }).join('') : '<div class="empty">No messages yet.</div>'}</div></div>`;
 };
 
