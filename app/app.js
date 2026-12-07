@@ -170,7 +170,7 @@ const loginScene = () => {
   const phone = matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
   const still = phone ? 'media/login-m.jpg' : 'media/login.jpg';
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  return `<div class="scene" aria-hidden="true" style="background-image:url('${still}')">${calm ? '' : `<video autoplay muted loop playsinline preload="auto" poster="${still}" disablepictureinpicture><source src="${phone ? 'media/login-m.mp4' : 'media/login.mp4'}" type="video/mp4"></video>`}<div class="tint"></div></div>`;
+  return `<div class="scene" aria-hidden="true" style="background-image:url('${still}')">${calm ? '' : `<video autoplay muted loop playsinline preload="auto" poster="${still}" disablepictureinpicture><source src="${phone ? 'media/login-m.mp4?v=2' : 'media/login.mp4?v=2'}" type="video/mp4"></video>`}<div class="tint"></div></div>`;
 };
 const loginShell = (inner, foot = '') => `<div class="login">${loginScene()}<div class="box"><div class="logoplate"><img src="logo.png" alt="${esc(SN())}"></div>${inner}${foot ? `<div class="foot">${foot}</div>` : ''}</div></div>`;
 const officeLine = () => `Need help? Call the ${esc(SN())} office${SP() ? ` at <a href="tel:${tel(SP())}">${esc(SP())}</a>` : ''}.`;
