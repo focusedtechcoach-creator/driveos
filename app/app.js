@@ -361,7 +361,7 @@ function navItems() {
   items.push(['fleet','Fleet','car']);
   items.push(['staff', isMgr() ? 'Staff' : 'My license', 'badge']);
   items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar']);
-  if (isMgr()) items.push(['settings','Settings','gear']);
+  if (isMgr()) items.push(['users','Users & log in as','users'], ['settings','Settings','gear']);
   return items;
 }
 const PAGES = {};
