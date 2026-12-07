@@ -9,7 +9,14 @@ const GHL = "https://services.leadconnectorhq.com";
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } });
 const e164 = (p: string) => { const d = (p || "").replace(/\D/g, ""); return d.length === 10 ? "+1" + d : d.length === 11 && d.startsWith("1") ? "+" + d : null; };
 
-Deno.serve(async () => {
+Deno.serve(async (req) => {
+  // ?check=1 — read-only connection test: confirms the secrets are set and GHL accepts them. Sends nothing, returns no contact data.
+  if (new URL(req.url).searchParams.get("check") === "1") {
+    const token = Deno.env.get("GHL_TOKEN"), loc = Deno.env.get("GHL_LOCATION_ID");
+    if (!token || !loc) return json({ ok: false, token_set: !!token, location_set: !!loc });
+    const r = await fetch(`${GHL}/contacts/?locationId=${encodeURIComponent(loc)}&limit=1`, { headers: { Authorization: `Bearer ${token}`, Version: "2021-07-28", Accept: "application/json" } });
+    return json({ ok: r.ok, token_set: true, location_set: true, location_id_ends: loc.slice(-4), ghl_status: r.status, note: r.ok ? "GHL accepted the token" : (await r.text()).slice(0, 160) });
+  }
   const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const { data: st } = await db.from("settings").select("key,value").in("key", ["texts_live", "sms_from_number", "demo_mode", "demo_text_to"]);
   const cfg = Object.fromEntries((st || []).map((r) => [r.key, r.value]));
