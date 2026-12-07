@@ -1324,8 +1324,10 @@ PAGES.class = async (id, tab, sub, step) => {
   tab = tab || (c.onboarded_at || c.status === 'completed' ? 'roster' : 'dayone');
   const canTeach = isAdmin() || c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id);
   await loadOutline();
-  const pg = shell(`Class ${c.code}`, (isStaff() ? `<button class="btn p" id="obs">${ic('plus')}<span class="hide-m">Onboard student</span></button>` : '') + (isMgr() ? ` <button class="btn" id="ec">Edit class</button>` : ''));
+  const onTeam = c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id);
+  const pg = shell(`Class ${c.code}`, (teacherView() && !onTeam && c.status !== 'completed' ? `<button class="btn" id="jcl">${ic('plus')}Join class</button> ` : '') + (isStaff() ? `<button class="btn p" id="obs">${ic('plus')}<span class="hide-m">Onboard student</span></button>` : '') + (isMgr() ? ` <button class="btn" id="ec">Edit class</button>` : ''));
   if (isMgr()) document.getElementById('ec').onclick = () => classForm(c);
+  const jcl = document.getElementById('jcl'); if (jcl) jcl.onclick = async () => { try { must(await sb.rpc('join_class', { p_class: id })); toast(`You're on the teaching team for ${c.code}`); route(); } catch (e) { toast(friendly(e), true); } };
   if (isStaff()) document.getElementById('obs').onclick = () => studentForm({ class_id: id, kind:'driver_ed' }, { onboard: true });
   const [students, sessions, prog] = await Promise.all([
     sb.from('students').select('*').eq('class_id', id).order('last_name').then(must),
@@ -1535,6 +1537,7 @@ PAGES.class = async (id, tab, sub, step) => {
 
     ct.innerHTML = head + `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="ss" style="max-width:420px;font-size:1.05em">${sessions.map(x=>`<option value="${x.id}" ${x.id===sess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)} · ${esc(classChapters(x.class_no))}</option>`).join('')}</select><span class="sp"></span>
         ${canMark?`<label class="small">Taught by <select class="i" id="tb" style="width:auto;display:inline-block">${[['', staffName(c.instructor_id)+' (class instructor)']].concat(S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)&&p.id!==c.instructor_id).map(p=>[p.id,p.full_name])).map(([v,l])=>`<option value="${v}" ${(sess.taught_by||'')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`:''}</div>
+        <div class="team mt"><span class="small muted">Teaching team</span>${[c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(x => `<span class="tchip">${esc(staffName(x))}${x === c.instructor_id ? ' <i>lead</i>' : ''}</span>`).join('')}${canMark ? `<button type="button" class="btn sm g" id="addt">${ic('plus')}Add instructor</button>` : ''}</div>
         <div class="tonight mt"><div class="cno big">${sess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(sess.class_no) || 'No chapters set')}</div><div class="small muted">${fmtD(sess.date)} · ${fmtTime(sess.start_time)}–${fmtTime(sess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>
       ${seqs.length ? `<div class="card"><div class="hd"><h3>Who's here?</h3><span class="sp"></span>${canMark?`<button class="btn" id="allp">Everyone's here</button>`:''}</div>
       <div class="bd np">${roster.map(st => { const m = M[st.id+':'+seqs[0].seq]; const k = m ? m.status : '';
@@ -1544,7 +1547,14 @@ PAGES.class = async (id, tab, sub, step) => {
       </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Sessions tab.</div>'}
       ${sess.class_no===1 ? `<div class="note mt"><div><b>First night:</b> collect each student's documents — tap <b>Collect documents</b>, pick the student, and snap a photo of each one.</div><a class="btn p" href="#/documents/students/${id}">${ic('camera')} Collect documents</a></div>`:''}`;
     ct.querySelector('#ss').onchange = (e) => location.hash = `#/class/${id}/${tab === 'teach' ? 'teach' : 'attendance'}/${e.target.value}`;
-    const tb = ct.querySelector('#tb'); if (tb) tb.onchange = async () => { try { must(await sb.from('class_sessions').update({ taught_by: tb.value || null }).eq('id', sess.id)); toast('Saved — pay goes to ' + (tb.value ? staffName(tb.value) : staffName(c.instructor_id))); } catch(e) { toast(friendly(e), true); } };
+    const tb = ct.querySelector('#tb'); if (tb) tb.onchange = async () => { try { must(await sb.from('class_sessions').update({ taught_by: tb.value || null }).eq('id', sess.id));
+      const joins = tb.value && tb.value !== c.instructor_id && !(c.instructor_ids||[]).includes(tb.value);
+      toast('Saved — pay goes to ' + (tb.value ? staffName(tb.value) : staffName(c.instructor_id)) + (joins ? ` · ${staffName(tb.value)} joins the teaching team` : '')); if (joins) route(); } catch(e) { toast(friendly(e), true); } };
+    const addt = ct.querySelector('#addt'); if (addt) addt.onclick = () => { const team = [c.instructor_id].concat(c.instructor_ids||[]);
+      const opts = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role) && !team.includes(p.id));
+      if (!opts.length) return toast('Every teacher is already on this class');
+      modal({ title:'Add an instructor', submit:'Add to class', body:`${sel('who','Instructor', opts.map(p => [p.id, p.full_name]))}<div class="small muted">They'll be on the teaching team for the rest of this class — it shows on their Today screen and they can take attendance and grades.</div>`,
+        onSubmit: async (d) => { must(await sb.rpc('join_class', { p_class: id, p_instructor: d.who })); toast(`${staffName(d.who)} added to ${c.code}`); route(); } }); };
     ct.querySelectorAll('.arow').forEach(r => r.querySelectorAll('.pa button').forEach(b => b.onclick = () => { r.querySelectorAll('.pa button').forEach(x => x.classList.remove('on')); b.classList.add('on'); }));
     const allp = ct.querySelector('#allp'); if (allp) allp.onclick = () => ct.querySelectorAll('.arow .pbtn').forEach(b => b.click());
     const amk = ct.querySelector('#amk'); if (amk) amk.onclick = () => modal({ title:'Add make-up student', body:`<p class="small muted">A student from another class sitting in on Class ${sess.class_no} to make up ${esc(classChapters(sess.class_no))}.</p><input class="i" id="mq" data-nd placeholder="Type a name…"><div id="mr" class="mt"></div>`, submit:'Close',

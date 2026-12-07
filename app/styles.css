@@ -483,3 +483,6 @@ h1 .six{font-size:13px;vertical-align:4px}
   .modal>.mf{padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
   .modal>.mf .btn{flex:1;justify-content:center;min-height:44px}
 }
+/* teaching team row */
+.team{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.team>.small{margin-right:4px}
+.tchip{padding:4px 10px;border-radius:99px;background:var(--blue-l);color:var(--blue-d);font-weight:600;font-size:13px}.tchip i{font-style:normal;font-weight:500;opacity:.7;font-size:11px}
