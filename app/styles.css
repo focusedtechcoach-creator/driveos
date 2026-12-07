@@ -486,3 +486,31 @@ h1 .six{font-size:13px;vertical-align:4px}
 /* teaching team row */
 .team{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.team>.small{margin-right:4px}
 .tchip{padding:4px 10px;border-radius:99px;background:var(--blue-l);color:var(--blue-d);font-weight:600;font-size:13px}.tchip i{font-style:normal;font-weight:500;opacity:.7;font-size:11px}
+
+/* ---- sign-in scene ---- */
+.login{position:relative;overflow:hidden;background:#a9d3ef;align-items:start;padding-top:max(24px,6vh);padding-bottom:180px}
+.login .scene{position:fixed;inset:0;z-index:0} .login .scene svg{width:100%;height:100%;display:block}
+.login .box{position:relative;z-index:1}
+.login .logoplate{background:rgba(255,255,255,.92);border-radius:18px;padding:14px 18px;margin:0 auto 18px;box-shadow:0 10px 30px rgba(20,40,80,.18);width:max-content;max-width:100%;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.login .logoplate img,.login .box .logoplate img{width:260px;max-width:100%;margin:0}
+.login .card{background:rgba(255,255,255,.9);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.7);box-shadow:0 18px 50px rgba(20,40,80,.25)}
+.login .foot{background:rgba(255,255,255,.82);border-radius:999px;padding:8px 14px;color:var(--ink2);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.scene .car{animation:drive 17s linear infinite}
+.scene .bob{animation:bob .45s ease-in-out infinite alternate}
+.scene .wheel{animation:spin .5s linear infinite;transform-box:fill-box;transform-origin:center}
+.scene .cl{animation:drift 90s linear infinite} .scene .c2{animation-duration:120s;animation-delay:-40s} .scene .c3{animation-duration:150s;animation-delay:-90s}
+.scene .wv{animation:wave 5s ease-in-out infinite alternate} .scene .w1{animation-delay:-1.7s} .scene .w2{animation-delay:-3.3s}
+.scene .gl{animation:glint 2.6s ease-in-out infinite} .scene .g1{animation-delay:-.9s} .scene .g2{animation-delay:-1.8s}
+.scene .boat{animation:boat 6s ease-in-out infinite alternate}
+.scene .birds{animation:birds 40s linear infinite}
+@keyframes drive{from{transform:translateX(-300px)}to{transform:translateX(1900px)}}
+@keyframes bob{from{transform:translateY(0)}to{transform:translateY(-1.5px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes drift{from{transform:translateX(-400px)}to{transform:translateX(1800px)}}
+@keyframes wave{from{transform:translateX(-14px);opacity:.25}to{transform:translateX(14px);opacity:.8}}
+@keyframes glint{0%,100%{opacity:.15}50%{opacity:.95}}
+@keyframes boat{from{transform:translate(0,0) rotate(-1deg)}to{transform:translate(60px,3px) rotate(1deg)}}
+@keyframes birds{from{transform:translate(-700px,40px)}to{transform:translate(1300px,-30px)}}
+@media (prefers-reduced-motion: reduce){.scene *{animation:none!important}.scene .car{transform:translateX(1200px)}}
+@keyframes drive-m{from{transform:translateX(330px)}to{transform:translateX(1030px)}}
+@media (max-width:640px){.scene .car{animation:drive-m 6s linear infinite}.login{padding-bottom:140px}.login .logoplate img,.login .box .logoplate img{width:220px}}
