@@ -1517,11 +1517,14 @@ PAGES.class = async (id, tab, sub, step) => {
     const wireSess = () => { const t = ct.querySelector('#tss'); if (t) t.onchange = (e) => location.hash = `#/class/${id}/teach/${e.target.value}`; };
 
     if (teachStep === 'lesson') {
+      await loadManual();
       const lessonNotes = {}; try { must(await sb.from('unit_notes').select('*').in('unit_seq', tseqs.map(o => o.seq))).forEach(n => lessonNotes[n.unit_seq] = n.body); } catch (e) {}
       const absent = students.filter(x => tm.some(m => m.student_id === x.id && m.status === 'absent'));
       ct.innerHTML = teachHead + sessCard + `<div class="card mb"><div class="hd"><h3>Tonight's lesson</h3></div><div class="bd">
           ${tseqs.length ? `<div class="lessonlist">${tseqs.map(o => `<div class="li"><div class="b">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}${o.title && !/^Textbook chapter/.test(o.title) ? ` <span class="muted">— ${esc(o.title)}</span>` : ''}</div>
-              ${(o.refs||[]).length ? `<div class="mchips mt">${o.refs.map(r => `<span class="mchip">${esc(r)}</span>`).join('')}</div>` : ''}
+              ${(o.refs||[]).length ? `<div class="mt small b">NH Driver's Manual — cover tonight:</div><ul class="secl">${o.refs.slice().sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)).map(r => { const m = MANUAL.find(x => x.id === r); if (!m) return `<li>${esc(r)}</li>`;
+                const top = m.parent_id ? MANUAL.find(x => x.id === m.parent_id) : m; const kids = m.parent_id ? [] : manKids(m.id);
+                return `<li><b>${m.parent_id ? esc(m.id) + ' ' + esc(m.title) : 'Section ' + esc(m.id) + ' · ' + esc(m.title)}</b><span class="muted"> — Sec ${esc(top.id)} ${esc(top.title)}${top.page ? ', p. ' + top.page : ''}</span>${kids.length ? `<div class="small muted">${kids.map(k => esc(k.title)).join(' · ')}</div>` : ''}</li>`; }).join('')}</ul>` : `<div class="small muted mt">${isMgr() ? `This chapter isn't linked to NH Driver's Manual sections yet — <a href="#/curriculum">tag it in Curriculum</a> so its sections, reading and quiz questions show here.` : 'No manual sections are linked to this chapter yet.'}</div>`}
               ${o.reading ? `<div class="small mt">📖 ${esc(o.reading)}</div>` : ''}${lessonNotes[o.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(lessonNotes[o.seq])}</div>` : ''}
               <div class="small muted">${o.has_test ? `Quiz at the end · ${o.questions} questions` : 'No quiz for this one'}</div></div>`).join('')}</div>
               ${tseqs.some(o => (o.refs||[]).length) ? `<button type="button" class="btn mt" id="pquiz">${ic('file')}Print a quiz from the question bank</button>` : ''}` : '<div class="muted">No chapters are set for this class number.</div>'}
