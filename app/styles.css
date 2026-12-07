@@ -504,14 +504,14 @@ h1 .six{font-size:13px;vertical-align:4px}
 .scene .gl{animation:glint 2.6s ease-in-out infinite} .scene .g1{animation-delay:-.9s} .scene .g2{animation-delay:-1.8s}
 .scene .boat{animation:boat 6s ease-in-out infinite alternate}
 .scene .birds{animation:birds 40s linear infinite}
-@keyframes drive{from{transform:translateX(-300px)}to{transform:translateX(1900px)}}
+@keyframes drive{from{transform:translateX(1900px)}to{transform:translateX(-300px)}}
 @keyframes bob{from{transform:translateY(0)}to{transform:translateY(-1.5px)}}
-@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes spin{to{transform:rotate(-360deg)}}
 @keyframes drift{from{transform:translateX(-400px)}to{transform:translateX(1800px)}}
 @keyframes wave{from{transform:translateX(-14px);opacity:.25}to{transform:translateX(14px);opacity:.8}}
 @keyframes glint{0%,100%{opacity:.15}50%{opacity:.95}}
 @keyframes boat{from{transform:translate(0,0) rotate(-1deg)}to{transform:translate(60px,3px) rotate(1deg)}}
 @keyframes birds{from{transform:translate(-700px,40px)}to{transform:translate(1300px,-30px)}}
 @media (prefers-reduced-motion: reduce){.scene *{animation:none!important}.scene .car{transform:translateX(1200px)}}
-@keyframes drive-m{from{transform:translateX(330px)}to{transform:translateX(1030px)}}
+@keyframes drive-m{from{transform:translateX(1030px)}to{transform:translateX(330px)}}
 @media (max-width:640px){.scene .car{animation:drive-m 6s linear infinite}.login{padding-bottom:140px}.login .logoplate img,.login .box .logoplate img{width:220px}}

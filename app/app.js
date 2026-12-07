@@ -201,7 +201,7 @@ const loginScene = () => `<div class="scene" aria-hidden="true"><svg viewBox="0 
       <path d="M10 70 L10 50 Q12 40 30 38 L72 34 Q96 8 122 6 L166 6 Q186 6 202 30 L226 36 Q240 40 240 55 L240 70 Q240 77 232 77 L18 77 Q10 77 10 70Z" fill="#ffffff" stroke="#c9d2e3" stroke-width="1.5"/>
       <path d="M84 34 Q102 14 123 12 L163 12 Q178 13 192 32Z" fill="#9cc6e6"/><rect x="136" y="12" width="5" height="22" fill="#fff"/>
       <rect x="10" y="52" width="230" height="7" fill="#2f3f8f"/><rect x="10" y="59" width="230" height="3" fill="#d6312f"/>
-      <rect x="230" y="44" width="10" height="7" rx="2" fill="#fff3b0"/><rect x="10" y="44" width="7" height="8" rx="2" fill="#e23b3b"/>
+      <rect x="10" y="44" width="10" height="7" rx="2" fill="#fff3b0"/><rect x="233" y="44" width="7" height="8" rx="2" fill="#e23b3b"/>
       <rect x="118" y="38" width="12" height="3" rx="1.5" fill="#8a96ad"/><rect x="170" y="38" width="12" height="3" rx="1.5" fill="#8a96ad"/>
       ${[60,192].map(x => `<g transform="translate(${x} 77)"><circle r="19" fill="#22252b"/><g class="wheel"><circle r="10" fill="#c8ced8"/><path d="M0 -10 V10 M-10 0 H10 M-7 -7 L7 7 M-7 7 L7 -7" stroke="#7a8394" stroke-width="2"/></g><circle r="3" fill="#59606d"/></g>`).join('')}
     </g></g></g>
