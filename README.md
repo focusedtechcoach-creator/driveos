@@ -59,3 +59,7 @@ A new school starts in **demo mode** (`settings.demo_mode = true`), so the app c
 ## Square keys
 
 The developer login has a **Square card payments** card at the top of Settings. Paste the access token, location ID and webhook signature key there, and pick Sandbox or Production. Keys are stored encrypted in Supabase Vault (migration 0015). The app can set a key but never read it back; it only shows the last 4 characters. Only the payment edge functions can read the full value. "Test connection" looks up the Square location and charges nothing. Edge Function secrets with the same names still work as a fallback.
+
+## Password reset
+
+"Forgot password?" on the sign-in page sends a Supabase reset email. Use the template in `supabase/email-templates/reset-password.html` (Authentication → Emails → Templates → Reset Password). Its link is `app.html?reset=<token_hash>`, which the app redeems with `verifyOtp` only when the person opens it, so email link-scanners can't use it up and it works on any device. The default Supabase link (`#access_token…&type=recovery`) is also handled. Supabase needs: Site URL and Redirect URLs set to the app's domain, and custom SMTP (the built-in sender only emails project team members).

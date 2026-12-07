@@ -4,6 +4,9 @@ const CFG = window.APP_CONFIG;
 // Password-reset links land here as #access_token=…&type=recovery (or #error=… if expired). Read it before the client clears the URL.
 const AUTH_HASH = new URLSearchParams(location.hash.replace(/^#/, '').includes('=') ? location.hash.slice(1) : '');
 let RECOVERY = AUTH_HASH.get('type') === 'recovery';
+// Preferred reset link (email template): app.html?reset=<token_hash>. The code is only redeemed by this page's script,
+// so email scanners that pre-open links can't use it up, and it works on any device or browser.
+let RESET_HASH = new URLSearchParams(location.search).get('reset');
 const AUTH_ERR = AUTH_HASH.get('error_code') || AUTH_HASH.get('error') ? (AUTH_HASH.get('error_code') === 'otp_expired' ? 'That reset link has expired or was already used. Request a new one below.' : (AUTH_HASH.get('error_description') || 'That link didn\'t work.').replace(/\+/g, ' ')) : '';
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey);
 const TZ = CFG.timezone;
@@ -317,6 +320,12 @@ async function start() {
   await loadBrand();
   const jm = location.hash.match(/^#\/join\/([0-9a-f-]{36})/i); if (jm) return renderJoin(jm[1]);
   const lm = location.hash.match(/^#\/(f|pay)\/([0-9a-f-]{36})/i); if (lm) return renderLink(lm[1] === 'f' ? 'forfeit' : 'pay', lm[2]);
+  if (RESET_HASH) {
+    const th = RESET_HASH; RESET_HASH = null; history.replaceState(null, '', location.pathname + '#/');
+    const { error } = await sb.auth.verifyOtp({ token_hash: th, type: 'recovery' });
+    if (error) return renderLogin('That reset link has expired or was already used. Request a new one below.');
+    RECOVERY = true; return renderNewPassword();
+  }
   const { data: { session } } = await sb.auth.getSession();
   if (RECOVERY) return renderNewPassword();
   if (!session) return renderLogin();
