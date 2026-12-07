@@ -25,7 +25,7 @@ Adult (18+) and private-drive students are their own payer and get Payments in t
 
 ## Set up a new school
 
-1. Create a Supabase project. Run `supabase/migrations/0001`–`0010` in order (0009 is two steps — see the file).
+1. Create a Supabase project. Run `supabase/migrations/0001`–`0014` in order (0009 is two steps — see the file).
 2. Copy `supabase/schools/603-driving-school.sql`, change the values, and run it. Set `project_url` and `app_url`.
 3. Deploy the edge functions (`manage-users`, `send-texts`, `square-checkout`, `square-webhook`, `demo-data`) with JWT verification **off** (each one checks sign-in itself).
 4. Add secrets in Supabase → Edge Functions → Secrets (never commit them):
@@ -51,3 +51,7 @@ A new school starts in **demo mode** (`settings.demo_mode = true`), so the app c
 - Graduated students' records lock when the green card is issued. An Admin can open a 30-minute correction window with a written reason; it is logged.
 - Records and files can't be deleted for 5 years (NH Saf-C 3114.05).
 - Admin → Records downloads a student or a whole class as a ZIP compliance packet.
+
+## State forms
+
+`app/forms/dsmv99.pdf` and `app/forms/dsmv111.pdf` are the NH DMV's own fillable forms (Rev. 3/22). The app fills their fields with pdf-lib (`app/vendor/pdf-lib.min.js`) and opens the result to print, so what is mailed is the official form. DSMV 99 holds 30 students and DSMV 111 holds 33; if there are more, extra copies are added to the same PDF. The copies here have the DMV's edit lock removed (it has no password) so they can be filled. If the DMV issues a new revision, replace the file and check the field names in `print99` / `print111`.

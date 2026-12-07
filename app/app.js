@@ -912,7 +912,7 @@ PAGES.documents = async (tab = 'students', sub) => {
   if (tab === 'state') {
     const c = classes.find(x => x.id === pickId);
     const [sess, studs] = c ? await Promise.all([ sb.from('class_sessions').select('date,start_time,end_time,class_no').eq('class_id', c.id).order('date').then(must),
-      sb.from('students').select('first_name,last_name,dob').eq('class_id', c.id).in('status',['enrolled','incomplete','completed']).order('last_name').then(must) ]) : [[],[]];
+      sb.from('students').select('first_name,middle_name,last_name,dob,sex,address,city,state,zip,phone,parent_phone').eq('class_id', c.id).in('status',['enrolled','incomplete','completed']).order('last_name').order('first_name').then(must) ]) : [[],[]];
     const third = sess[2];
     const qp = new URLSearchParams(location.hash.split('?')[1]||''); const month = qp.get('m') || localDate().slice(0,7);
     let c111 = qp.get('c') || '';
@@ -928,27 +928,13 @@ PAGES.documents = async (tab = 'students', sub) => {
         <label class="f"><span>Class</span><select class="i" id="c111" style="max-width:420px"></select></label>
         <div class="row"><button class="btn p" id="p111">Print DSMV 111</button></div>
         <div class="small mt muted" id="withc"></div></div></div></div>
-      <div class="small muted mt">Printouts follow the layout of the DMV's forms. Compare with your paper copy the first time. If anything differs, send me a photo of the form and I'll match it exactly.</div>`;
+      <div class="small muted mt">Both reports print on the DMV's own form (DSMV 99 and DSMV 111, Rev. 3/22), filled in for you. Print double-sided.</div>`;
     bindSel();
     const m99 = dc.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.from('classes').update({ dsmv99_sent_at:new Date().toISOString() }).eq('id', c.id)); toast('Marked as sent'); route(); };
     dc.querySelector('#p99').onclick = () => {
-      const eds = [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
-      const t = sess[0] ? `${fmtTime(sess[0].start_time)} – ${fmtTime(sess[0].end_time)}` : '';
-      const rows = studs.map(s => `${s.last_name}, ${s.first_name}`);
-      // side 1 holds 30 names; any more continue on side 2 ("CONTINUED FROM OTHER SIDE:"), as on the state form
-      const PER = 30, side1 = rows.slice(0, PER), side2 = rows.slice(PER);
-      const tbl = (list, from, pad) => `<table class="grid"><thead><tr><th style="width:36px">#</th><th>NAME OF STUDENT</th></tr></thead><tbody>${[...Array(Math.max(pad, list.length))].map((_,i) => `<tr><td>${from+i+1}</td><td>${esc(list[i]||'')}</td></tr>`).join('')}</tbody></table>`;
-      const foot = `<div class="foot2"><span>TTD Access: Relay NH 1-800-735-2964</span><span>DSMV 99 (Rev. 3/22)</span></div>`;
-      printDoc(`DSMV 99 — ${c.code}`, `${stateHead('DRIVER EDUCATION ENROLLEE REPORT')}
-        <table class="ff"><tr><td colspan="2"><span>Approved Driving School Name:</span> ${esc(SCHOOL().name)}</td></tr>
-          <tr><td><span>Classroom Location:</span> ${esc(c.locations?.name||'')}</td><td><span>Classroom Address:</span> ${esc(c.locations?.address||'')}</td></tr>
-          <tr><td colspan="2"><span>Name of Driver Educator(s):</span> ${esc(eds)}</td></tr>
-          <tr><td><span>Course Started:</span> ${sess[0]?fmtD(sess[0].date):fmtD(c.start_date)}</td><td><span>Course Completed:</span> ${sess.length?fmtD(sess[sess.length-1].date):(c.end_date?fmtD(c.end_date):'')}</td></tr>
-          <tr><td><span>Classroom Times:</span> ${esc(t)}</td><td><span>Class Dates:</span> ${esc(sess.map(x => new Date(x.date+'T12:00').toLocaleDateString('en-US',{month:'numeric',day:'numeric'})).join(', '))}</td></tr></table>
-        ${tbl(side1, 0, PER)}
-        <div class="sig"><div>Signature of Person in Charge</div><div>Date</div></div>
-        <div class="pen">Signed under penalty of unsworn falsification pursuant to RSA 641:3</div>${foot}
-        ${side2.length ? `<div class="pb"></div><div class="cont">CONTINUED FROM OTHER SIDE:</div>${tbl(side2, PER, 0)}${foot}` : ''}`);
+      const noSex = studs.filter(x => !x.sex);
+      if (noSex.length && !confirm(`The DMV form asks for each student's sex (M/F). Not filled in yet for: ${noSex.map(x => x.first_name + ' ' + x.last_name).join(', ')}.\n\nPrint with that box blank? (Fill it in under Edit student.)`)) return;
+      print99({ c, sess, studs });
     };
     const sel111 = dc.querySelector('#c111');
     const keepUrl = () => history.replaceState(null,'',`#/documents/state/${pickId||''}?m=${dc.querySelector('#mon').value}${c111?`&c=${c111}`:''}`);
@@ -971,7 +957,7 @@ PAGES.documents = async (tab = 'students', sub) => {
       const sess = must(await sb.from('class_sessions').select('date,start_time,end_time,class_no').eq('class_id', c.id).order('date'));
       const m = dc.querySelector('#mon').value; const a = m + '-01'; const b = addDays(m + '-28', 5).slice(0,7) + '-01';
       const ids = (await sb.from('students').select('id').eq('class_id', c.id)).data?.map(x => x.id) || [];
-      const gc = ids.length ? must(await sb.from('green_cards').select('cert_no,btw_hours,issued_at,completed_on,students(first_name,last_name,dob,address,city,phone)').eq('status','issued').in('student_id', ids).gte('issued_at', toISO(a,'00:00')).lt('issued_at', toISO(b,'00:00'))) : [];
+      const gc = ids.length ? must(await sb.from('green_cards').select('cert_no,btw_hours,issued_at,completed_on,students(first_name,middle_name,last_name,dob,address,city,state,zip,phone,parent_phone)').eq('status','issued').in('student_id', ids).gte('issued_at', toISO(a,'00:00')).lt('issued_at', toISO(b,'00:00'))) : [];
       gc.sort((x,y) => (x.students.last_name+x.students.first_name).localeCompare(y.students.last_name+y.students.first_name));
       if (!gc.length) { const lbl = new Date(+m.slice(0,4), +m.slice(5,7)-1, 1).toLocaleDateString('en-US', { month:'long', year:'numeric' });
         if (!confirm(`No students in ${c.code} completed (green card issued) in ${lbl}.\n\nThis report only lists students who finished that month. Print a blank form anyway?`)) return; }
@@ -1063,53 +1049,83 @@ async function studentDocs(s, onDone, opts = {}) {
 }
 
 
-// DSMV 111 (Rev 3/22) — laid out to match the DMV form: 11 rows on page 1, 22 rows on each continuation page.
+/* ---- Official DMV forms (app/forms/*.pdf) ----
+   The DMV's own fillable PDFs are filled in place, so the printout is the legal form itself.
+   More students than one form holds → extra copies of the form are added to the same PDF. */
+const pdfSafe = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[–—]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
+const pdfDate = (x) => x ? new Date(String(x).slice(0,10) + 'T12:00').toLocaleDateString('en-US', { month:'2-digit', day:'2-digit', year:'2-digit' }) : '';
+const pdfName = (s) => `${s.last_name}, ${s.first_name}${s.middle_name ? ' ' + s.middle_name.trim()[0].toUpperCase() + '.' : ''}`;
+const pdfAddr = (s) => [s.address, [s.city, [s.state, s.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ')].filter(Boolean).join(', ');
+const pdfPhone = (p) => { const d = String(p||'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,''); return d.length === 10 ? `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}` : String(p||''); };
+const classEds = (c) => [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
+
+async function fillDmvForm({ file, title, per, rows, fill }) {
+  const w = window.open('', '_blank');   // opened during the click, so pop-up blockers allow it
+  if (w) w.document.write(`<title>${esc(title)}</title><p style="font:16px system-ui;padding:24px">Preparing ${esc(title)}…</p>`);
+  try {
+    await loadScript('vendor/pdf-lib.min.js');
+    const { PDFDocument, StandardFonts } = window.PDFLib;
+    const bytes = await (await fetch('forms/' + file)).arrayBuffer();
+    const chunks = []; for (let i = 0; i < Math.max(1, rows.length); i += per) chunks.push(rows.slice(i, i + per));
+    const docs = [];
+    for (const [ci, chunk] of chunks.entries()) {
+      const doc = await PDFDocument.load(bytes); const form = doc.getForm(); const helv = await doc.embedFont(StandardFonts.Helvetica);
+      const fit = (name, v, max = 10) => { const f = form.getTextField(name); const r = f.acroField.getWidgets()[0].getRectangle();
+        let size = Math.min(max, r.height * .62); while (size > 5 && helv.widthOfTextAtSize(v, size) > r.width - 4) size -= .25; return { f, size, room: r.width - 4 }; };
+      const put = (name, val, max) => { const v = pdfSafe(val); try { const { f, size } = fit(name, v, max); f.setMaxLength(undefined); f.setFontSize(size); f.setText(v); } catch (e) { console.warn('DMV form field', name, e.message); } };
+      // take as many items as fit on one line of a field; returns the rest
+      const take = (name, items, sep, size = 9) => { try { const r = form.getTextField(name).acroField.getWidgets()[0].getRectangle(); let n = 0;
+          while (n < items.length && helv.widthOfTextAtSize(pdfSafe(items.slice(0, n + 1).join(sep)), size) <= r.width - 4) n++;
+          put(name, items.slice(0, n).join(sep), size); return items.slice(n); } catch (e) { return items; } };
+      fill({ put, take, rows: chunk, copy: ci + 1, copies: chunks.length });
+      form.updateFieldAppearances(helv); form.flatten();
+      docs.push(doc);
+    }
+    let out = docs[0];
+    if (docs.length > 1) { out = await PDFDocument.create(); for (const d of docs) (await out.copyPages(d, d.getPageIndices())).forEach(p => out.addPage(p)); }
+    out.setTitle(title);
+    const url = URL.createObjectURL(new Blob([await out.save()], { type:'application/pdf' }));
+    if (w && !w.closed) w.location.href = url;
+    else { const a = document.createElement('a'); a.href = url; a.download = title.replace(/[^\w\- ]+/g, '') + '.pdf'; document.body.appendChild(a); a.click(); a.remove(); }
+    if (chunks.length > 1) toast(`${rows.length} students — the form holds ${per}, so ${chunks.length} copies are in the PDF.`);
+  } catch (e) { console.error(e); if (w) w.close(); toast('Could not build the form: ' + friendly(e), true); }
+}
+
+// DSMV 99 (Rev. 3/22) — Driver Education Enrollee Report. 30 students per form: 10 on side 1, 20 on side 2.
+function print99({ c, sess, studs }) {
+  const t = sess[0] ? `${fmtTime(sess[0].start_time)} - ${fmtTime(sess[0].end_time)}` : '';
+  const dates = sess.map(x => new Date(x.date + 'T12:00').toLocaleDateString('en-US', { month:'numeric', day:'numeric' }));
+  const cell = (i) => { const n = i < 10 ? i + 1 : i - 9, sfx = i >= 10 && i < 20 ? '_2' : '';
+    return (k) => ({ name:'NAME OF STUDENT alphabetical Last First MIRow', dob:'DOBRow', sex:'SEX MFRow', addr:'ADDRESS Street City State Zip CodeRow', tel:'TELERow' })[k] + n + sfx; };
+  return fillDmvForm({ file:'dsmv99.pdf', title:`DSMV 99 - ${c.code}`, per:30, rows:studs, fill: ({ put, take, rows }) => {
+    put('Approved Driving School Name', SCHOOL().name); put('Classroom Location', c.locations?.name); put('Classroom Address', c.locations?.address);
+    put('Name of Driver Educators', classEds(c));
+    put('Course Started', pdfDate(sess[0]?.date || c.start_date)); put('Course Completed', pdfDate(sess.length ? sess[sess.length-1].date : c.end_date));
+    put('Classroom Times', t);
+    const rest = take('Class Dates', dates, ', '); if (rest.length) put('Text1', rest.join(', '), 9);
+    rows.forEach((s, i) => { const f = cell(i); put(f('name'), pdfName(s)); put(f('dob'), pdfDate(s.dob), 9); put(f('sex'), s.sex || ''); put(f('addr'), pdfAddr(s)); put(f('tel'), pdfPhone(s.phone || s.parent_phone)); });
+  } });
+}
+
+// DSMV 111 (Rev 3/22) — Driving School Monthly Report. 33 students per form: 11 on side 1, 22 on side 2.
 function print111({ c, sess, month, rows }) {
   const [yy, mm] = month.split('-'); const monthName = new Date(+yy, +mm-1, 1).toLocaleDateString('en-US', { month:'long' });
-  const eds = [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
-  const d = (x) => x ? new Date(x + 'T12:00').toLocaleDateString('en-US', { month:'2-digit', day:'2-digit', year:'2-digit' }) : '';
-  const started = sess[0] ? d(sess[0].date) : d(c.start_date), finished = sess.length ? d(sess[sess.length-1].date) : d(c.end_date);
-  const certCells = (no) => { const n = String(no||''); const m2 = n.match(/^(\S+?)[\s-]+(.+)$/); return m2 ? `<td class="c1">${esc(m2[1])}</td><td class="c2">${esc(m2[2])}</td>` : `<td class="c1"></td><td class="c2">${esc(n)}</td>`; };
-  const row = (g) => g ? `<tr><td class="nm">${esc(g.students.last_name)}, ${esc(g.students.first_name)}</td><td class="dob">${d(g.students.dob)}</td><td class="ad">${esc([g.students.address, g.students.city].filter(Boolean).join(', '))}</td><td class="ph">${esc(g.students.phone||'')}</td><td class="hr">${g.btw_hours ?? ''}</td>${certCells(g.cert_no)}</tr>`
-                       : `<tr><td></td><td></td><td></td><td></td><td></td><td class="c1"></td><td></td></tr>`;
-  const head = (first) => `<tr class="th"><th class="nm">${first ? 'STUDENT NAME<br><small>(Last, First MI)&nbsp; (alphabetical)</small>' : 'Student Name<br><small>(Last, First MI)</small>'}</th><th class="dob">DOB</th><th class="ad">ADDRESS<br><small>(Street, City, State &amp; Zip)</small></th><th class="ph">TELEPHONE<br>NUMBER</th><th class="hr">DRIVING<br>HOURS</th><th colspan="2" class="cn">CERTIFICATE<br>NUMBER</th></tr>`;
-  const p1 = rows.slice(0, 11), rest = rows.slice(11), pages = [];
-  for (let i = 0; i < rest.length; i += 22) pages.push(rest.slice(i, i + 22));
-  const fill = (arr, n) => arr.concat(Array(Math.max(0, n - arr.length)).fill(null));
-  const seal = new URL('nh-seal.png', location.href).href, dmv = new URL('nh-dmv.png', location.href).href;
-  const foot = `<div class="ft"><span>TDD Access: Relay NH 1-800-735-2964</span><span>DSMV 111 (Rev 3/22)</span></div>`;
-  const line = (label, val) => `<div class="fl"><span class="lb">${label}</span><span class="ln">${esc(val||'')}</span></div>`;
-  const html = `<div class="pg">
-      <div class="hdr"><div class="lg"><img src="${seal}" alt=""><div>Robert L. Quinn<br>Commissioner of Safety</div></div>
-        <div class="ctr"><div class="st">State of New Hampshire</div><div>Department of Safety</div><div>Division of Motor Vehicles</div><div>Driver Education Section</div><div>23 Hazen Drive, Concord, NH&nbsp; 03305</div></div>
-        <div class="lg"><img src="${dmv}" alt=""><div>John C. Marasco<br>Director of Motor Vehicles</div></div></div>
-      <div class="ttl">DRIVING SCHOOL MONTHLY REPORT</div>
-      <div class="flds">${line('Approved School Name:', SCHOOL().name)}${line('Name of Driver Educator(s):', eds)}${line('Classroom Location:', c.locations?.name)}${line('Classroom Address:', c.locations?.address)}${line('Course Started:', started)}${line('Course Completed:', finished)}</div>
-      <table class="t1">${head(true)}${fill(p1, 11).map(row).join('')}</table>
-      <p class="cert">I certify that the above-listed persons COMPLETED the Driver Education Course in the above-named school during the</p>
-      <p class="cert">month of: <span class="u w1">${esc(monthName)}</span>, year<span class="u w2">${esc(yy)}</span>.</p>
-      <p class="cert sg">Signature of Person in Charge:<span class="u w3"></span>Date:<span class="u w4"></span></p>
-      <p class="pen">Signed under penalty of unsworn falsification pursuant to RSA 641:3</p>${foot}</div>
-    ${pages.map(pgRows => `<div class="pg p2"><table class="t2">${head(false)}${fill(pgRows, 22).map(row).join('')}</table>${foot}</div>`).join('')}`;
-  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print', true);
-  w.document.write(`<!doctype html><html><head><title>DSMV 111 — ${esc(c.code)} — ${esc(monthName)} ${yy}</title><style>
-    @page{size:letter portrait;margin:0} *{box-sizing:border-box} body{margin:0;font-family:"Times New Roman",Times,serif;color:#000}
-    .pg{width:8.5in;height:11in;position:relative;padding:.38in .32in 0;page-break-after:always;overflow:hidden} .pg:last-child{page-break-after:auto}
-    .hdr{display:flex;justify-content:space-between;align-items:flex-start;padding:0 .45in 0 .45in} .lg{width:1.9in;text-align:center;font-size:9.5pt;line-height:1.15} .lg img{height:.95in;display:block;margin:0 auto 4px}
-    .ctr{text-align:center;font-weight:700;font-size:13.5pt;line-height:1.18;padding-top:.02in} .ctr .st{font-size:19pt}
-    .ttl{text-align:center;font-weight:700;font-size:11.5pt;margin:.2in 0 .18in}
-    .flds{display:grid;grid-template-columns:1fr 1fr;column-gap:.12in;row-gap:.24in;font-size:10pt;margin:.06in 0 .26in}
-    .fl{display:flex;align-items:flex-end} .fl .lb{white-space:nowrap;margin-right:4px} .fl .ln{flex:1;border-bottom:1px solid #000;min-height:13px;padding:0 4px;font-family:Arial,Helvetica,sans-serif;font-size:9pt}
-    table{border-collapse:collapse;width:7.86in;table-layout:fixed} td,th{border:1px solid #000;font-family:Arial,Helvetica,sans-serif;font-size:8.5pt;padding:1px 4px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-    .th th{background:#d9d9d9;font-family:"Times New Roman",Times,serif;font-weight:400;font-size:8pt;line-height:1.15;height:.34in;vertical-align:top;text-align:center} .th th.nm,.th th.ad{text-align:left} .th small{font-size:7pt}
-    .nm{width:2.31in} .dob{width:.5in;text-align:center} td.dob{font-size:6.6pt;padding:1px 1px;text-overflow:clip} .ad{width:2.26in} .ph{width:.94in;text-align:center} .hr{width:.69in;text-align:center} .c1{width:.49in;text-align:center} .c2{width:.68in;text-align:center} .cn{width:1.17in}
-    .t1 td{height:.373in} .t2 td{height:.383in} .p2{padding-top:1.18in}
-    .cert{font-size:11pt;margin:.42in 0 0 .1in} .cert+.cert{margin-top:.22in} .u{display:inline-block;border-bottom:1px solid #000;text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:10pt}
-    .w1{width:2.85in} .w2{width:1.7in} .w3{width:3.4in;margin-right:4px} .w4{width:1.9in} .cert.sg{margin-top:.32in}
-    .pen{text-align:center;font-weight:700;font-size:9.5pt;margin-top:.3in}
-    .ft{position:absolute;left:.32in;right:.32in;bottom:.42in;display:flex;justify-content:space-between;font-size:7pt}
-  </style></head><body>${html}<script>window.onload=()=>setTimeout(()=>window.print(),300)<\/script></body></html>`);
-  w.document.close();
+  const cell = (i) => {
+    if (i < 11) { const n = i + 1; return { name:`STUDENT NAME Last First MI alphabeticalRow${n}`, dob:`DOBRow${n}`, addr:`ADDRESS Street City State  ZipRow${n}`, tel:`TELEPHONE NUMBERRow${n}`, hrs:`DRIVING HOURSRow${n}`, c1:`CERTIFICATE NUMBERRow${n}`, c2:`CERTIFICATE NUMBERRow${n}_2` }; }
+    const n = i - 10;
+    if (n <= 11) return { name:`Student Name Last First MIRow${n}`, dob:`DOBRow${n}_2`, addr:`ADDRESS Street City State  ZipRow${n}_2`, tel:`TELEPHONE NUMBERRow${n}_2`, hrs:`DRIVING HOURSRow${n}_2`, c1:`CERTIFICATE NUMBERRow${n}_3`, c2:`CERTIFICATE NUMBERRow${n}_4` };
+    return { name:`Student Name Last First MIRow${n}`, dob:`DOBRow${n}`, addr:`ADDRESS Street City State  ZipRow${n}`, tel:`TELEPHONE NUMBERRow${n}`, hrs:`DRIVING HOURSRow${n}`, c1:`CERTIFICATE NUMBERRow${n}`, c2:`CERTIFICATE NUMBERRow${n}_2` }; };
+  // the certificate box is split in two: letter prefix | number (e.g. G | 4823010)
+  const cert = (no) => { const v = String(no||'').trim(); const m = v.match(/^([A-Za-z]+)[\s-]*(\d.*)$/) || v.match(/^(\S+?)[\s-]+(.+)$/); return m ? [m[1], m[2]] : ['', v]; };
+  return fillDmvForm({ file:'dsmv111.pdf', title:`DSMV 111 - ${c.code} - ${monthName} ${yy}`, per:33, rows, fill: ({ put, rows }) => {
+    put('Approved School Name', SCHOOL().name); put('Name of Driver Educator s', classEds(c));
+    put('Classroom Location', c.locations?.name); put('Classroom Address', c.locations?.address);
+    put('Course Started', pdfDate(sess[0]?.date || c.start_date)); put('Course Completed', pdfDate(sess.length ? sess[sess.length-1].date : c.end_date));
+    put('month of', monthName); put('year', yy);
+    rows.forEach((g, i) => { const f = cell(i), s = g.students || {}; const [c1, c2] = cert(g.cert_no);
+      put(f.name, pdfName(s)); put(f.dob, pdfDate(s.dob), 8); put(f.addr, pdfAddr(s)); put(f.tel, pdfPhone(s.phone || s.parent_phone), 9);
+      put(f.hrs, g.btw_hours ?? ''); put(f.c1, c1); put(f.c2, c2); });
+  } });
 }
 
 const stateHead = (title) => `<div class="sh"><div>State of New Hampshire<br>Department of Safety<br>Division of Motor Vehicles</div><div class="r">Driver Education Section<br>23 Hazen Drive, Concord, NH 03305<br>(603) 227-4075</div></div><h1>${title}</h1>`;
@@ -1632,7 +1648,7 @@ function studentForm(s = {}, opts = {}) {
     ${onboard ? '<div class="note"><div><b>Day-one check-in.</b> Fill in the student, confirm who pays, then take photos of their documents. The student and the payer each get a text with a link to set up their login.</div></div>' : ''}
     ${sel('kind','Type', [['driver_ed','Driver education student'],['private','Private drives only']], s.kind||'driver_ed')}
     <div class="fr3">${inp('first_name','First name', s.first_name||'', 'text','required')}${inp('middle_name','Middle name', s.middle_name||'')}${inp('last_name','Last name', s.last_name||'', 'text','required')}</div>
-    <div class="fr3">${inp('dob','Date of birth', s.dob||'', 'date')}${inp('phone','Student cell', s.phone||'', 'tel')}${inp('email','Student email', s.email||'', 'email')}</div>
+    <div class="fr3"><div class="fr">${inp('dob','Date of birth', s.dob||'', 'date')}${sel('sex','Sex (DMV form)', [['','—'],['M','M'],['F','F']], s.sex||'')}</div>${inp('phone','Student cell', s.phone||'', 'tel')}${inp('email','Student email', s.email||'', 'email')}</div>
     <div class="fr">${inp('address','Physical address', s.address||'')}<div class="fr3">${inp('city','Town', s.city||'')}${inp('state','State', s.state||'NH', 'text','maxlength="2"')}${inp('zip','Zip', s.zip||'', 'text','inputmode="numeric" maxlength="10"')}</div></div>
     <div class="fr">${inp('high_school','School', s.high_school||'', 'text','list="schoollist"')}<div data-cls></div></div><datalist id="schoollist">${(S.settings.schools||[]).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <div class="fr3">${inp('parent_name','Parent / guardian', s.parent_name||'')}${inp('parent_phone','Parent cell', s.parent_phone||'', 'tel')}${inp('parent_email','Parent email', s.parent_email||'', 'email')}</div>
@@ -1651,7 +1667,7 @@ function studentForm(s = {}, opts = {}) {
       if (s.class_id && !cls.find(c=>c.id===s.class_id)) cls.unshift({ id:s.class_id, code:'(current class)' });
       f.querySelector('[data-cls]').innerHTML = sel('class_id','Class', [['','— none —']].concat(cls.map(c=>[c.id, `${c.code} · starts ${fmtD(c.start_date)}`])), s.class_id || ''); },
     onSubmit: async (d) => {
-      const row = { kind:d.kind, first_name:d.first_name, middle_name:d.middle_name||null, last_name:d.last_name, dob:d.dob||null, phone:d.phone||null, email:d.email||null, address:d.address||null, city:d.city||null, state:(d.state||'NH').toUpperCase(), zip:d.zip||null, high_school:d.high_school||null,
+      const row = { kind:d.kind, first_name:d.first_name, middle_name:d.middle_name||null, last_name:d.last_name, dob:d.dob||null, sex:d.sex||null, phone:d.phone||null, email:d.email||null, address:d.address||null, city:d.city||null, state:(d.state||'NH').toUpperCase(), zip:d.zip||null, high_school:d.high_school||null,
         class_id: d.kind==='private' ? null : (d.class_id||null), parent_name:d.parent_name||null, parent_phone:d.parent_phone||null, parent_email:d.parent_email||null,
         prior_btw_min:Number(d.prior_btw_min)||0, prior_obs_min:Number(d.prior_obs_min)||0, birth_cert:!!d.birth_cert, sms_consent:!!d.sms_consent, family_10h:!!d.family_10h, contract_signed:!!d.contract_signed, sign_test:!!d.sign_test, glasses:!!d.glasses, vision_ok:!!d.vision_ok, night_consent:!!d.night_consent, iep:!!d.iep,
         policy_signed_at: d.policy ? (s.policy_signed_at || new Date().toISOString()) : null, payer: d.payer || 'parent' };
