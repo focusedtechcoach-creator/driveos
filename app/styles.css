@@ -443,3 +443,6 @@ details.card>summary{list-style:none;cursor:pointer}details.card>summary::-webki
 .six{display:inline-block;padding:1px 7px;border-radius:99px;background:var(--line2);color:var(--ink2);font-size:11.5px;font-weight:650;white-space:nowrap;vertical-align:1px}
 .six.soon{background:var(--amber-l);color:var(--amber)}.six.done{background:var(--green-l);color:var(--green)}
 h1 .six{font-size:13px;vertical-align:4px}
+/* text opt-in confirmation */
+.optin{margin:6px 0 14px;padding:12px 14px;border:1px solid #f1d9b0;background:var(--amber-l);border-radius:10px}
+.optin .chk{align-items:flex-start;line-height:1.45}.optin input{margin-top:3px;width:18px;height:18px;flex:none}

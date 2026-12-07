@@ -1096,7 +1096,7 @@ function recordGreen({ list, prog, onDone, override = {} }) {
       if (used.length) throw new Error(`Already on record: ${used.map(u => u.cert_no).join(', ')}. Each green card number can only be used once.`);
       const now = new Date().toISOString(); let ok = 0, vo = 0;
       for (const x of items) { const p = prog[x.s.id] || {};
-        const base = { student_id:x.s.id, cert_no:x.no, classroom_hours:Math.round((p.classroom_min||0)/6)/10, btw_hours:Math.round((p.btw_min||0)/6)/10, obs_hours:Math.round((p.obs_min||0)/6)/10, completed_on:localDate(), issued_by:S.profile.id, docs_override: override[x.s.id] || null, printed_at:now };
+        const base = { student_id:x.s.id, cert_no:x.no, classroom_hours:Math.round((p.classroom_min||0)/6)/10, btw_hours:Math.round((p.btw_min||0)/6)/10, obs_hours:Math.round((p.obs_min||0)/6)/10, completed_on:localDate(), issued_by:S.profile.id, ...(override[x.s.id] ? { docs_override: override[x.s.id] } : {}), printed_at:now };
         if (x.r === 'void') { must(await sb.from('green_cards').insert({ ...base, status:'voided', void_reason:'Misprinted', voided_at:now })); vo++; }
         else { must(await sb.from('green_cards').insert({ ...base, status:'issued' })); await sb.from('students').update({ status:'completed', completed_at:now }).eq('id', x.s.id); ok++; } }
       toast([ok && `${ok} green card${ok>1?'s':''} recorded`, vo && `${vo} voided — print ${vo>1?'them':'it'} again`].filter(Boolean).join(' · ') || 'Nothing saved');
@@ -1553,9 +1553,9 @@ function studentForm(s = {}, opts = {}) {
     <div class="fr3">${inp('parent_name','Parent / guardian', s.parent_name||'')}${inp('parent_phone','Parent cell', s.parent_phone||'', 'tel')}${inp('parent_email','Parent email', s.parent_email||'', 'email')}</div>
     <div class="payerbox">${sel('payer','Who pays?', [['parent','Parent / guardian — student is under 18'],['student','Student pays — adult (18+) or private drives']], s.payer || autoPayer(s.kind||'driver_ed', s.dob))}
       <div class="small muted" data-payhint></div></div>
-    ${onboard ? chk('sms_consent','Student and payer agree to receive texts (reminders, scheduling, payments). Reply STOP to opt out.', s.sms_consent ?? true) : ''}
+    <div class="optin">${chk('sms_consent', `<span><b>Text opt-in confirmed.</b> I confirm the student and parent/guardian agreed to receive texts from ${esc(SN())}: welcome &amp; login link, drive reminders and payment notices. They can reply STOP any time.</span>`, s.sms_consent ?? false)}</div>
     <div class="fr">${inp('prior_btw_min','Behind-the-wheel minutes before the app (transfer)', s.prior_btw_min||0, 'number','min="0"')}${inp('prior_obs_min','Observation minutes before the app (transfer or spreadsheet)', s.prior_obs_min||0, 'number','min="0"')}</div>
-    <div class="row">${chk('birth_cert','Birth certificate / proof of age', s.birth_cert)}${chk('family_10h','10 hours with family', s.family_10h)}${chk('contract_signed','School contract signed', s.contract_signed)}${chk('sign_test','Sign test passed', s.sign_test)}${chk('glasses','Wears glasses / contacts', s.glasses)}${chk('vision_ok','Vision test passed', s.vision_ok)}${chk('policy','Signed school policy on file', !!s.policy_signed_at)}${chk('night_consent','Parent consents to drives until 10 p.m.', s.night_consent)}${chk('sms_consent','Family agreed to drive texts (booking + reminders)', s.id ? s.sms_consent : (s.sms_consent ?? false))}${chk('iep','IEP / accommodations', s.iep)}</div>
+    <div class="row">${chk('birth_cert','Birth certificate / proof of age', s.birth_cert)}${chk('family_10h','10 hours with family', s.family_10h)}${chk('contract_signed','School contract signed', s.contract_signed)}${chk('sign_test','Sign test passed', s.sign_test)}${chk('glasses','Wears glasses / contacts', s.glasses)}${chk('vision_ok','Vision test passed', s.vision_ok)}${chk('policy','Signed school policy on file', !!s.policy_signed_at)}${chk('night_consent','Parent consents to drives until 10 p.m.', s.night_consent)}${chk('iep','IEP / accommodations', s.iep)}</div>
     ${s.id ? sel('status','Status', [['enrolled','Enrolled'],['incomplete','Incomplete (may resume within 6 months)'],['completed','Completed'],['withdrawn','Withdrawn']], s.status) : ''}`,
     onOpen: async (f) => {
       const pay = f.querySelector('[name=payer]'), hint = f.querySelector('[data-payhint]'); let touched = !!s.payer;
@@ -1570,7 +1570,7 @@ function studentForm(s = {}, opts = {}) {
         class_id: d.kind==='private' ? null : (d.class_id||null), parent_name:d.parent_name||null, parent_phone:d.parent_phone||null, parent_email:d.parent_email||null,
         prior_btw_min:Number(d.prior_btw_min)||0, prior_obs_min:Number(d.prior_obs_min)||0, birth_cert:!!d.birth_cert, sms_consent:!!d.sms_consent, family_10h:!!d.family_10h, contract_signed:!!d.contract_signed, sign_test:!!d.sign_test, glasses:!!d.glasses, vision_ok:!!d.vision_ok, night_consent:!!d.night_consent, iep:!!d.iep,
         policy_signed_at: d.policy ? (s.policy_signed_at || new Date().toISOString()) : null, payer: d.payer || 'parent' };
-      if (onboard) { row.sms_consent = !!d.sms_consent; row.onboarded_at = new Date().toISOString(); row.onboarded_by = S.profile.id; }
+      if (onboard) { row.onboarded_at = new Date().toISOString(); row.onboarded_by = S.profile.id; }
       if (d.status) row.status = d.status;
       if (row.class_id && row.kind === 'driver_ed') {
         const c = must(await sb.from('classes').select('start_date,end_date').eq('id', row.class_id).single());
@@ -1584,11 +1584,14 @@ function studentForm(s = {}, opts = {}) {
         // tuition for the class's program, then login texts, then document photos
         try { if (r.class_id) { const c = must(await sb.from('classes').select('course_type').eq('id', r.class_id).single()); const prog = PROGRAMS().find(p => p.key === c.course_type);
             if (prog?.price) must(await sb.from('charges').insert({ student_id:r.id, kind:'balance', description:`Tuition — ${prog.name}`, amount:prog.price, status:'due' })); }
-          const n = must(await sb.rpc('create_student_invites', { p_student: r.id })); toast(n ? `${r.first_name} added · ${n} login text${n>1?'s':''} queued` : `${r.first_name} added — add a phone number to send login texts`, !n);
+          const n = must(await sb.rpc('create_student_invites', { p_student: r.id })); toast(!row.sms_consent ? `${r.first_name} added — no texts sent (opt-in not confirmed)` : n ? `${r.first_name} added · welcome text${n>1?'s':''} with login link queued` : `${r.first_name} added — add a phone number to send login texts`, !n);
         } catch (e) { toast(friendly(e), true); }
         setTimeout(() => studentDocs(r, () => route()), 150); return;
       }
-      location.hash = `#/student/${r.id}`; toast('Student saved — scan the documents now or later');
+      try { const n = must(await sb.rpc('create_student_invites', { p_student: r.id }));
+        toast(!row.sms_consent ? `${r.first_name} saved — no texts sent (opt-in not confirmed)` : n ? `${r.first_name} saved · welcome text${n>1?'s':''} with login link queued` : `${r.first_name} saved — add a phone number to send the login text`, !row.sms_consent || !n);
+      } catch (e) { toast(friendly(e), true); }
+      location.hash = `#/student/${r.id}`;
       const ticked = Object.entries(DOC_FLAG).filter(([k, f]) => f === 'policy' ? !!row.policy_signed_at : !!row[f]).map(([k]) => k);
       setTimeout(() => studentDocs(r, () => route(), { first: ticked }), 400);
     } });
