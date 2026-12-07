@@ -330,6 +330,11 @@ const TOWN_COLORS = ['#2563eb','#dc2626','#16a34a','#9333ea','#ea580c','#0891b2'
 const townColor = (t) => { const k = String(t||'').trim().toLowerCase(); if (!k) return '#9ca3af'; let h = 0; for (const ch of k) h = (h*31 + ch.charCodeAt(0)) >>> 0; return TOWN_COLORS[h % TOWN_COLORS.length]; };
 const townTag = (t) => t ? `<span class="town" style="--tc:${townColor(t)}"><i></i>${esc(t)}</span>` : '';
 // Pickup / drop-off: "Home: 12 Maple St, Stratham, NH" or "School: Exeter High School, NH" or any typed address. Tapping opens the device's maps app.
+// When a student turns 16 (from the birth date taken at onboarding). Shown next to the name until they're 16.
+const sixteen = (st) => { if (!st?.dob) return null; const [y, m, d] = String(st.dob).slice(0,10).split('-').map(Number); return `${y + 16}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`; };
+const sixTag = (st) => { const d = sixteen(st); if (!d) return ''; const days = Math.round((new Date(d + 'T12:00:00') - new Date(localDate() + 'T12:00:00')) / 86400000);
+  if (days < 0) return days > -60 ? '<span class="six done" title="Turned 16 recently">16 ✓</span>' : '';
+  return `<span class="six ${days <= 30 ? 'soon' : ''}" title="Turns 16 on ${fmtD(d)}">16 on ${fmtDs(d).replace(/^\w+,\s*/, '')}${d.slice(0,4) !== localDate().slice(0,4) ? ' ' + d.slice(0,4) : ''}</span>`; };
 const placeParts = (t) => { const m = /^(Home|School):\s*(.*)$/.exec(t || ''); return m ? { kind: m[1], addr: m[2] } : { kind: '', addr: t || '' }; };
 const mapUrl = (a) => { const q = encodeURIComponent(a), ua = navigator.userAgent;
   return /iPhone|iPad|iPod|Macintosh/.test(ua) ? `https://maps.apple.com/?q=${q}` : /Android/.test(ua) ? `geo:0,0?q=${q}` : `https://www.google.com/maps/search/?api=1&query=${q}`; };
@@ -1264,7 +1269,7 @@ PAGES.class = async (id, tab, sub, step) => {
       <div class="card"><div class="bd np tw">${students.length ? `<table class="t stack tbl"><thead><tr><th>Student</th><th>Details</th><th>Documents</th><th>Who pays</th><th>Logins</th><th>Tuition</th><th></th></tr></thead><tbody>${students.map(x => {
         const n = docCount(x.id), iv = inv.filter(i => i.student_id === x.id), pst = pmap[x.id];
         const miss = [!x.dob && 'DOB', !x.address && 'address', !x.phone && 'cell', x.payer === 'parent' && !x.parent_phone && 'parent cell'].filter(Boolean);
-        return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a></td>
+        return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a> ${sixTag(x)}</td>
           <td>${miss.length ? `<span class="red small">Missing ${miss.join(', ')}</span>` : '<span class="st green">✓</span>'}</td>
           <td>${n === req.length ? '<span class="st green">✓ All</span>' : `<span class="st">${n} of ${req.length}</span>`}</td>
           <td>${x.payer === 'student' ? 'Student' : 'Parent'}</td>
@@ -1320,7 +1325,7 @@ PAGES.class = async (id, tab, sub, step) => {
         `<div class="card"><div class="hd"><h3>Quiz grades</h3><span class="sp"></span><span class="small muted">Type the <b>number wrong</b> · passing is ${P}% · saves as you go</span></div>
         <div class="bd np tw"><table class="t gb"><thead><tr><th>Student</th>${items.map(it => `<th>${esc(it.name.replace(' test',''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}</tr></thead><tbody>
         ${students.map(x => { const a = st(x) === 'absent';
-          return `<tr><td class="b">${esc(sname(x))}${a ? ' <span class="badge red">Absent</span>' : ''}</td>${items.map(it => { const g = G[it.id+':'+x.id]; const w = g?.wrong ?? '';
+          return `<tr><td class="b">${esc(sname(x))} ${sixTag(x)}${a ? ' <span class="badge red">Absent</span>' : ''}</td>${items.map(it => { const g = G[it.id+':'+x.id]; const w = g?.wrong ?? '';
             const pc = g && g.wrong != null ? Math.round((it.max_points - g.wrong) / it.max_points * 1000) / 10 : null;
             return a ? `<td class="small muted">Make-up essay</td>` : `<td><input ${canTeach?'':'disabled'} data-it="${it.id}" data-s="${x.id}" value="${w}" inputmode="numeric" placeholder="# wrong" class="${pc==null?'':pc>=P?'pass':'fail'}"><div class="pc" data-pc="${it.id}:${x.id}">${pc==null?'':pc+'%'}</div></td>`; }).join('')}</tr>`; }).join('')}
         </tbody></table></div><div class="ft row"><span class="small muted" id="qleft"></span><span class="sp"></span><a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Next — schedule drives</a></div></div>`);
@@ -1355,7 +1360,7 @@ PAGES.class = async (id, tab, sub, step) => {
         <div class="card"><div class="hd"><h3>Schedule drives for this class</h3><span class="sp"></span><div class="seg">${[['need','Needs hours'],['town','By town'],['name','A–Z']].map(([k,l]) => `<a class="${sort===k?'on':''}" href="${base}?sort=${k}">${l}</a>`).join('')}</div></div>
         <div class="bd np tw"><table class="t stack"><thead><tr><th>Student</th><th>Town · school</th><th>Behind the wheel (10h)</th><th>Observation (6h)</th><th>Next drive</th><th></th></tr></thead><tbody>
         ${list.map(x => { const p = prog[x.id] || {}; const nx = nextOf(x.id); const fd = (S.forf||{})[x.id];
-          return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a>${x.payer==='student'?' <span class="badge">Adult</span>':''}${x.night_consent?' <span class="badge" title="Parent OK\'d drives until 10 p.m.">Night OK</span>':''}</td>
+          return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a> ${sixTag(x)}${x.payer==='student'?' <span class="badge">Adult</span>':''}${x.night_consent?' <span class="badge" title="Parent OK\'d drives until 10 p.m.">Night OK</span>':''}</td>
             <td>${townTag(x.city) || '<span class="muted small">No town</span>'}<div class="small muted">${esc(x.high_school||'')}</div></td>
             <td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td>
             <td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span>${obsN(x.id) ? `<div class="small muted">${obsN(x.id)} booked</div>` : ''}</td>
@@ -1370,7 +1375,7 @@ PAGES.class = async (id, tab, sub, step) => {
 
   if (tab === 'roster') {
     ct.innerHTML = `<div class="card"><div class="hd"><h3>Students</h3><span class="sp"></span>${isStaff()?`<button class="btn sm p" id="as">${ic('plus')}Add student</button>`:''}</div><div class="bd np tw">${students.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Classroom (30h)</th><th>Behind wheel (10h)</th><th>Observation (6h)</th><th class="hide-m">Missed / essays</th></tr></thead><tbody>${students.map(s => { const p = prog[s.id]||{};
-      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))}${s.iep?' <span class="badge">IEP</span>':''}${s.glasses?' <span class="badge">👓</span>':''}<div>${townTag(s.city)}</div></td><td>${bar(p.classroom_min,1800)}<span class="small">${hrs(p.classroom_min)}</span></td><td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span></td><td class="hide-m">${p.chapters_absent ? `<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed${p.essays_missing?` · ${p.essays_missing} due`:' · in'}</span>`:'—'}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students yet.</div>'}</div></div>`;
+      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${sixTag(s)}${s.iep?' <span class="badge">IEP</span>':''}${s.glasses?' <span class="badge">👓</span>':''}<div>${townTag(s.city)}</div></td><td>${bar(p.classroom_min,1800)}<span class="small">${hrs(p.classroom_min)}</span></td><td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span></td><td class="hide-m">${p.chapters_absent ? `<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed${p.essays_missing?` · ${p.essays_missing} due`:' · in'}</span>`:'—'}</td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students yet.</div>'}</div></div>`;
     if (isStaff()) ct.querySelector('#as').onclick = () => studentForm({ class_id: id }, { onboard: true });
   }
 
@@ -1439,7 +1444,7 @@ PAGES.class = async (id, tab, sub, step) => {
     if (view === 'grid') {
       ct.innerHTML = head + `<div class="card"><div class="hd"><h3>Attendance — all chapters</h3><span class="small muted">Red = missed (essay due) · Green = present / essay in · tap a red box to record the essay</span></div>
         <div class="bd np tw"><table class="t agrid"><thead><tr><th>Student</th>${OUTLINE.map(o=>`<th title="Class ${o.class_no}"><small>${o.class_no}</small>${esc(o.label.replace('Ch ','').replace('Signs','Sg').replace('Review','Rv').replace('Final','Fn'))}</th>`).join('')}<th>Essays due</th></tr></thead><tbody>${students.map(st => { let due = 0;
-          return `<tr><td class="b"><a href="#/student/${st.id}">${esc(sname(st))}</a>${townTag(st.city)}</td>${OUTLINE.map(o => { const m = M[st.id+':'+o.seq], k = markState(m); if (k==='absent') due++;
+          return `<tr><td class="b"><a href="#/student/${st.id}">${esc(sname(st))}</a> ${sixTag(st)}${townTag(st.city)}</td>${OUTLINE.map(o => { const m = M[st.id+':'+o.seq], k = markState(m); if (k==='absent') due++;
             return `<td><button class="ac ${k}" data-s="${st.id}" data-seq="${o.seq}" title="${esc(o.label)}: ${MARK_LABEL[k]}">${k==='absent'?'✕':k===''?'':'✓'}</button></td>`; }).join('')}<td>${due?`<span class="badge red">${due}</span>`:'<span class="badge green">0</span>'}</td></tr>`; }).join('')}</tbody></table></div></div>`;
       ct.querySelectorAll('.ac').forEach(b => b.onclick = () => { const st = students.find(x => x.id === b.dataset.s), o = OUTLINE.find(x => x.seq === Number(b.dataset.seq)), m = M[st.id+':'+o.seq];
         if (m?.status === 'absent' && canMark) essayModal(st, o, m, () => route()); else toast(`${sname(st)} · ${o.label}: ${MARK_LABEL[markState(m)]}`); });
@@ -1452,7 +1457,7 @@ PAGES.class = async (id, tab, sub, step) => {
       ${seqs.length ? `<div class="card"><div class="hd"><h3>Who's here?</h3><span class="sp"></span>${canMark?`<button class="btn" id="allp">Everyone's here</button>`:''}</div>
       <div class="bd np">${roster.map(st => { const m = M[st.id+':'+seqs[0].seq]; const k = m ? m.status : '';
         const vis = st.class_id !== id;
-        return `<div class="arow" data-st="${st.id}"><div class="nm"><a class="b" href="#/student/${st.id}">${esc(sname(st))}</a> ${vis?'<span class="badge amber">Make-up</span>':''}${townTag(st.city)}${!vis&&sess.class_no===1?checksCell(st):''}</div>
+        return `<div class="arow" data-st="${st.id}"><div class="nm"><a class="b" href="#/student/${st.id}">${esc(sname(st))}</a> ${sixTag(st)} ${vis?'<span class="badge amber">Make-up</span>':''}${townTag(st.city)}${!vis&&sess.class_no===1?checksCell(st):''}</div>
           <div class="pa"><button type="button" class="big pbtn ${k==='present'?'on':''}" data-v="present" ${canMark?'':'disabled'}>✓ Here</button><button type="button" class="big abtn ${k==='absent'?'on':''}" data-v="absent" ${canMark?'':'disabled'}>✕ Absent</button></div></div>`; }).join('') || '<div class="empty">No students.</div>'}
       </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Sessions tab.</div>'}
       ${sess.class_no===1 ? `<div class="note mt"><div><b>First night:</b> collect each student's documents — tap <b>Collect documents</b>, pick the student, and snap a photo of each one.</div><a class="btn p" href="#/documents/students/${id}">${ic('camera')} Collect documents</a></div>`:''}`;
@@ -1598,7 +1603,7 @@ PAGES.students = async () => {
       if (need && (s.kind!=='driver_ed' || (p.btw_min>=600 && p.obs_min>=360))) return false;
       return !q || [sname(s), s.phone, s.parent_name, s.parent_phone, s.classes?.code, s.email].join(' ').toLowerCase().includes(q); });
     pg.querySelector('#sl').innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Class · Instructor</th><th>Classroom</th><th>Behind wheel</th><th>Observation</th><th class="hide-m">Upcoming</th><th class="hide-m">Missed / essays</th>${isMgr()?'<th>Payment</th>':''}</tr></thead><tbody>${list.map(s => { const p = prog[s.id]||{};
-      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${s.status!=='enrolled'?`<span class="badge">${esc(s.status)}</span>`:''}<div>${townTag(s.city)}</div><div class="small muted">${esc(s.phone||'')}</div></td>
+      return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${sixTag(s)} ${s.status!=='enrolled'?`<span class="badge">${esc(s.status)}</span>`:''}<div>${townTag(s.city)}</div><div class="small muted">${esc(s.phone||'')}</div></td>
       <td>${s.kind==='private'?'<span class="badge">Private driver</span>':esc(s.classes?.code||'—')}<div class="small muted">${esc(staffName(s.classes?.instructor_id))}</div></td>
       <td>${s.kind==='private'?'—':bar(p.classroom_min,1800)+`<span class="small">${hrs(p.classroom_min)}</span>`}</td><td>${bar(p.btw_min, s.kind==='private'?Math.max(p.btw_min,60):600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${s.kind==='private'?'—':bar(p.obs_min,360)+`<span class="small">${hrs(p.obs_min)}</span>`}</td><td class="hide-m">${p.scheduled_count?`<span class="badge blue">${p.scheduled_count} scheduled</span>`:'<span class="muted">—</span>'}</td><td class="hide-m">${p.chapters_absent?`<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed · ${p.essays_missing?p.essays_missing+' essay'+(p.essays_missing>1?'s':'')+' due':'essays in'}</span>`:'<span class="muted">—</span>'}</td>${isMgr()?`<td>${payBadge(s.id)||'<span class="muted">—</span>'}</td>`:''}</tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students match.</div>';
   };
@@ -1608,6 +1613,7 @@ PAGES.students = async () => {
 PAGES.student = async (id, tab='overview') => {
   const s = must(await sb.from('students').select('*, classes(id,code,instructor_id,start_date,end_date)').eq('id', id).single());
   const pg = shell(sname(s), isStaff() ? `<button class="btn" id="rpay">${ic('dollar')}<span class="hide-m">Record payment</span></button><button class="btn" id="es">Edit</button><button class="btn p" id="sd">${ic('plus')}<span class="hide-m">Drive</span></button>` : `<button class="btn p" id="sd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
+  document.querySelectorAll('h1').forEach(h => h.insertAdjacentHTML('beforeend', ' ' + sixTag(s)));
   if (isStaff()) { document.getElementById('es').onclick = () => studentForm(s); document.getElementById('rpay').onclick = () => recordPayment(id, sname(s)); }
   document.getElementById('sd').onclick = () => lessonForm({ studentId: id });
   const prog = (await progressMap())[id] || {};

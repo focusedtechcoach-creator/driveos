@@ -439,3 +439,7 @@ details.card>summary{list-style:none;cursor:pointer}details.card>summary::-webki
 .daypick .day.on{background:var(--blue);border-color:var(--blue);color:#fff}
 .plan{padding:12px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line2);margin:4px 0 12px;line-height:1.5}
 .plan .red{color:var(--red)}.plan .amber{color:var(--amber)}
+/* turns 16 */
+.six{display:inline-block;padding:1px 7px;border-radius:99px;background:var(--line2);color:var(--ink2);font-size:11.5px;font-weight:650;white-space:nowrap;vertical-align:1px}
+.six.soon{background:var(--amber-l);color:var(--amber)}.six.done{background:var(--green-l);color:var(--green)}
+h1 .six{font-size:13px;vertical-align:4px}
