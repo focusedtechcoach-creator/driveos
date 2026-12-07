@@ -84,9 +84,16 @@ function modal({ title, body, submit='Save', wide=false, onSubmit, onOpen, dange
     <div class="mb">${body}<div class="err" data-err></div></div>
     ${onSubmit ? `<div class="mf"><button type="button" class="btn" data-x>Cancel</button><button class="btn ${danger?'d':'p'}" type="submit">${esc(submit)}</button></div>` : ''}
   </form></div>`;
-  const form = root.querySelector('form'); const close = () => root.innerHTML = '';
-  root.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
-  root.querySelector('.ov').addEventListener('mousedown', e => { if (e.target.classList.contains('ov')) close(); });
+  const form = root.querySelector('form');
+  // Unsaved-changes guard: any typing or change in a form with a Save button asks before closing.
+  let dirty = false; const markDirty = (e) => { const t = e.target; if (e.isTrusted && t && t.type !== 'file' && !t.hasAttribute('data-nd')) dirty = true; };
+  form.addEventListener('input', markDirty); form.addEventListener('change', markDirty);
+  const onKey = (e) => { if (e.key === 'Escape' && document.body.contains(form)) tryClose(); };
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
+  const tryClose = () => { if (dirty && onSubmit && !confirm('Leave without saving?\n\nWhat you entered will not be saved.')) return; close(); };
+  document.addEventListener('keydown', onKey);
+  root.querySelectorAll('[data-x]').forEach(b => b.onclick = tryClose);
+  root.querySelector('.ov').addEventListener('mousedown', e => { if (e.target.classList.contains('ov')) tryClose(); });
   form.onsubmit = async (e) => {
     e.preventDefault(); const btn = form.querySelector('[type=submit]'); btn.disabled = true; form.querySelector('[data-err]').textContent = '';
     try { const fd = Object.fromEntries(new FormData(form)); form.querySelectorAll('input[type=checkbox]').forEach(c => { if (c.name) fd[c.name] = c.checked; });
@@ -370,6 +377,67 @@ function licenseAlerts(onlyMine) {
 const licenseHtml = (a) => !a.length ? '' : `<div class="note ${a.some(r=>r.left<=30)?'warn':''}">${ic('badge')}<div><b>${a.length===1 ? 'Instructor certificate expiring' : a.length+' instructor certificates expiring'}</b><div class="small">${a.map(r => `${esc(staffName(r.profile_id))} — ${r.left<0?'expired '+fmtDs(r.license_expires):fmtDs(r.license_expires)+' ('+r.left+' days)'}`).join(' · ')}</div></div>${isMgr()?'<a class="btn sm" href="#/staff">View</a>':''}</div>`;
 
 /* ---------------- lesson form ---------------- */
+
+/* ---------- instructor availability in the drive form: month calendar + overlap check ---------- */
+function instrCalendar(f, { excludeId } = {}) {
+  const q = (n) => f.querySelector(`[name=${n}]`), box = f.querySelector('#ical');
+  const hm = (iso) => { const [h, m] = new Date(iso).toLocaleTimeString('en-GB', { hour:'2-digit', minute:'2-digit', timeZone:TZ }).split(':').map(Number); return h * 60 + m; };
+  const t2m = (t) => { const [h, m] = (t || '0:0').split(':').map(Number); return h * 60 + m; };
+  const m2t = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const lbl = (m) => fmtTime(m2t(m));
+  let month = (q('date').value || localDate()).slice(0, 7), cache = {}, cur = '';
+  const load = async (inst, mon) => {
+    const key = inst + mon; if (cache[key]) return cache[key];
+    const first = mon + '-01', next = (() => { const [y, m] = mon.split('-').map(Number); return m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`; })();
+    const [ls, ss] = await Promise.all([
+      sb.from('lessons').select('id,starts_at,ends_at,status,kind,student:students!lessons_student_id_fkey(first_name,last_name)').eq('instructor_id', inst)
+        .in('status', ['scheduled','completed']).gte('starts_at', toISO(first, '00:00')).lt('starts_at', toISO(next, '00:00')).then(must),
+      sb.from('class_sessions').select('id,date,start_time,end_time,class_no,taught_by,classes(code,instructor_id,instructor_ids)').gte('date', first).lt('date', next).then(must) ]);
+    const blocks = {};
+    const add = (d, b) => (blocks[d] = blocks[d] || []).push(b);
+    ls.filter(l => l.id !== excludeId).forEach(l => add(localDate(new Date(l.starts_at)), { s: hm(l.starts_at), e: hm(l.ends_at), what: l.student ? `${l.student.first_name} ${l.student.last_name}` : 'Drive', type: l.kind === 'private' ? 'Private drive' : 'Drive' }));
+    ss.filter(x => x.taught_by ? x.taught_by === inst : (x.classes?.instructor_id === inst || (x.classes?.instructor_ids || []).includes(inst)))
+      .forEach(x => add(x.date, { s: t2m(x.start_time), e: t2m(x.end_time), what: `Class ${x.class_no || ''} · ${x.classes?.code || ''}`, type: 'Class', cls: true }));
+    Object.values(blocks).forEach(a => a.sort((x, y) => x.s - y.s));
+    return (cache[key] = blocks);
+  };
+  const draw = async () => {
+    const inst = q('instructor_id').value, date = q('date').value, start = t2m(q('time').value), dur = Number(q('dur').value) || 60;
+    if (!inst) { box.innerHTML = '<div class="small muted">Pick an instructor to see their schedule.</div>'; return; }
+    const token = inst + month + date + start + dur; cur = token;
+    let blocks; try { blocks = await load(inst, month); } catch (e) { box.innerHTML = `<div class="small red">${esc(friendly(e))}</div>`; return; }
+    if (cur !== token) return;
+    const name = (staffName(inst) || '').split(' ')[0];
+    const [y, mo] = month.split('-').map(Number), firstDow = (new Date(y, mo - 1, 1).getDay() + 6) % 7, days = new Date(y, mo, 0).getDate(), today = localDate();
+    const cells = []; for (let i = 0; i < firstDow; i++) cells.push('<div class="cd pad"></div>');
+    for (let d = 1; d <= days; d++) { const ds = `${month}-${String(d).padStart(2, '0')}`, b = blocks[ds] || [];
+      cells.push(`<button type="button" class="cd ${ds === date ? 'sel' : ''} ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''}" data-day="${ds}"><span class="dn">${d}</span>
+        <span class="bk">${b.slice(0, 3).map(x => `<i class="${x.cls ? 'c' : ''}">${lbl(x.s).replace(':00','').replace(' ','').toLowerCase()}</i>`).join('')}${b.length > 3 ? `<i class="more">+${b.length - 3}</i>` : ''}</span>
+        ${b.length ? `<span class="dots">${b.slice(0, 4).map(x => `<b class="${x.cls ? 'c' : ''}"></b>`).join('')}</span>` : ''}</button>`); }
+    // the day picked in the form
+    const dayB = date && date.startsWith(month) ? (blocks[date] || []) : (date ? null : []);
+    let dayHtml = '';
+    if (date) {
+      const theDay = dayB || (await load(inst, date.slice(0, 7)))[date] || [];
+      const end = start + dur, clash = theDay.filter(x => x.s < end && start < x.e);
+      let free = null; if (clash.length) { for (let t = Math.max(360, start); t + dur <= 1260; t += 15) { if (!theDay.some(x => x.s < t + dur && t < x.e)) { free = t; break; } } }
+      dayHtml = `<div class="cday"><div class="cday-h"><b>${fmtD(date)}</b><span class="muted small">${name}'s bookings</span></div>
+        ${theDay.length ? theDay.map(x => `<div class="slot ${x.cls ? 'c' : ''} ${x.s < end && start < x.e ? 'hit' : ''}"><span class="tm">${lbl(x.s)}–${lbl(x.e)}</span><span>${esc(x.type)} · ${esc(x.what)}</span></div>`).join('') : '<div class="small muted">Nothing booked this day.</div>'}
+        <div class="slot new ${clash.length ? 'bad' : 'ok'}"><span class="tm">${lbl(start)}–${lbl(end)}</span><span>${clash.length ? `✕ Overlaps ${esc(clash.map(x => x.what).join(', '))}` : '✓ Open — this drive fits'}</span>${free != null ? `<button type="button" class="btn sm" data-free="${m2t(free)}">Use ${lbl(free)}</button>` : ''}</div></div>`;
+    }
+    const label = new Date(y, mo - 1, 15).toLocaleDateString('en-US', { month:'long', year:'numeric' });
+    box.innerHTML = `<div class="cal-h"><button type="button" class="btn sm g" data-mv="-1">‹</button><b>${esc(name)} · ${label}</b><button type="button" class="btn sm g" data-mv="1">›</button></div>
+      <div class="cal"><div class="cw">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d => `<span>${d}</span>`).join('')}</div><div class="cg">${cells.join('')}</div></div>
+      <div class="cal-key small muted"><span><b class="k"></b>Drive</span><span><b class="k c"></b>Class</span></div>${dayHtml}`;
+    box.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { q('date').value = b.dataset.day; draw(); });
+    box.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => { const [yy, mm] = month.split('-').map(Number); const d = new Date(yy, mm - 1 + Number(b.dataset.mv), 1); month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; draw(); });
+    const fb = box.querySelector('[data-free]'); if (fb) fb.onclick = () => { q('time').value = fb.dataset.free; draw(); };
+  };
+  ['instructor_id','time','dur'].forEach(n => q(n).addEventListener('change', draw));
+  q('date').addEventListener('change', () => { if (q('date').value) month = q('date').value.slice(0, 7); draw(); });
+  q('time').addEventListener('input', draw);
+  draw();
+}
 async function lessonForm({ lesson, studentId, requestId, instructorId, slot } = {}) {
   const students = (await sb.from('students').select('id,first_name,last_name,kind,status,night_consent,class_id,city,address,state,zip,high_school').in('status',['enrolled','incomplete']).order('last_name')).data || [];
   const prog = await progressMap();
@@ -397,12 +465,14 @@ async function lessonForm({ lesson, studentId, requestId, instructorId, slot } =
       ${sel('dur','Length', [[60,'1 hour'],[90,'1.5 hours'],[120,'2 hours (hours 7–10 only)']], dur)}</div>
       <div class="fr">${sel('instructor_id','Instructor', [['','Select instructor…']].concat(instrs.map(p=>[p.id,p.full_name])), instrId, 'required')}
       ${sel('vehicle_id','Vehicle', vOpts, L.vehicle_id || defVeh(instrId))}</div>
+      <div class="ical" id="ical"></div>
       <div class="b small mb" style="margin-top:4px">Pick up &amp; drop off</div>
       <div class="chips mb" id="pdq">${[['home','school','Home → School'],['school','home','School → Home'],['home','home','Home → Home'],['school','school','School → School']].map(([a,b,l]) => `<button type="button" class="chip" data-pu="${a}" data-do="${b}">${l}</button>`).join('')}</div>
       <div class="fr">${inp('pickup','Pick up at', L.pickup||'', 'text', 'placeholder="Choose above or type an address"')}${inp('dropoff','Drop off at', L.dropoff||'', 'text', 'placeholder="Choose above or type an address"')}</div>
       ${isAdmin() ? inp('override_reason','Admin override reason (only to bypass a booking rule — logged)', L.override_reason||'') : ''}
       <div class="small muted">Booking checks NH rules automatically: 6 a.m.–9 p.m. (10 p.m. with parent consent), 1 drive per student per day, 2-hour drives only after hour 6, max 10 hrs/day per instructor, dual-control vehicle.</div>`,
     onOpen: (f) => {
+      instrCalendar(f, { excludeId: L.id });
       const placeOf = (kind) => { const st = students.find(x => x.id === f.querySelector('[name=student_id]').value); if (!st) return '';
         if (kind === 'home') return st.address ? 'Home: ' + [st.address, st.city, [st.state, st.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ') : '';
         return st.high_school && st.high_school !== 'Home School' ? 'School: ' + st.high_school + (st.state ? ', ' + st.state : '') : ''; };
@@ -1477,7 +1547,7 @@ PAGES.class = async (id, tab, sub, step) => {
     const tb = ct.querySelector('#tb'); if (tb) tb.onchange = async () => { try { must(await sb.from('class_sessions').update({ taught_by: tb.value || null }).eq('id', sess.id)); toast('Saved — pay goes to ' + (tb.value ? staffName(tb.value) : staffName(c.instructor_id))); } catch(e) { toast(friendly(e), true); } };
     ct.querySelectorAll('.arow').forEach(r => r.querySelectorAll('.pa button').forEach(b => b.onclick = () => { r.querySelectorAll('.pa button').forEach(x => x.classList.remove('on')); b.classList.add('on'); }));
     const allp = ct.querySelector('#allp'); if (allp) allp.onclick = () => ct.querySelectorAll('.arow .pbtn').forEach(b => b.click());
-    const amk = ct.querySelector('#amk'); if (amk) amk.onclick = () => modal({ title:'Add make-up student', body:`<p class="small muted">A student from another class sitting in on Class ${sess.class_no} to make up ${esc(classChapters(sess.class_no))}.</p><input class="i" id="mq" placeholder="Type a name…"><div id="mr" class="mt"></div>`, submit:'Close',
+    const amk = ct.querySelector('#amk'); if (amk) amk.onclick = () => modal({ title:'Add make-up student', body:`<p class="small muted">A student from another class sitting in on Class ${sess.class_no} to make up ${esc(classChapters(sess.class_no))}.</p><input class="i" id="mq" data-nd placeholder="Type a name…"><div id="mr" class="mt"></div>`, submit:'Close',
       onOpen: (f) => { const q = f.querySelector('#mq'); q.oninput = async () => { if (q.value.trim().length < 2) return;
         const r = must(await sb.from('students').select('id,first_name,last_name,city,class_id,classes(code)').or(`first_name.ilike.%${q.value.trim()}%,last_name.ilike.%${q.value.trim()}%`).neq('class_id', id).limit(8));
         f.querySelector('#mr').innerHTML = r.map(x => `<button type="button" class="btn sm mb" data-add="${x.id}">${esc(sname(x))} · ${esc(x.classes?.code||'')}</button> `).join('') || '<div class="small muted">No match.</div>';
