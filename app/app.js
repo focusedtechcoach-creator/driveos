@@ -32,7 +32,9 @@ const isAdmin = () => ['developer','admin','office'].includes(S.profile?.role);
 const isStaff = () => ['developer','admin','office','instructor'].includes(S.profile?.role);
 const isInstr = () => S.profile?.role === 'instructor';
 // Teachers and Admins (who also teach) get the teacher view; Office and Developer get the office view.
-const teacherView = () => ['instructor','admin'].includes(S.profile?.role);
+// a teacher: instructors, admins, and a developer who also teaches (profiles.teaches)
+const teaches = (p) => !!p && (['instructor','admin'].includes(p.role) || (p.role === 'developer' && p.teaches === true));
+const teacherView = () => teaches(S.profile);
 const canRequest = () => ((S.rel||{})[S.curStudent?.id] || S.profile?.role) === 'student';
 const initials = (n) => (n||'?').split(/\s+/).map(x=>x[0]).slice(0,2).join('').toUpperCase();
 const sname = (s) => s ? `${s.first_name} ${s.last_name}` : '—';
@@ -516,7 +518,7 @@ function instrCalendar(f, { excludeId } = {}) {
 async function lessonForm({ lesson, studentId, requestId, instructorId, slot } = {}) {
   const students = (await sb.from('students').select('id,first_name,last_name,kind,status,night_consent,class_id,city,address,state,zip,high_school').in('status',['enrolled','incomplete']).order('last_name')).data || [];
   const prog = await progressMap();
-  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  const instrs = S.staff.filter(p => p.active && teaches(p));
   const L = lesson || {};
   const sid = L.student_id || studentId || '';
   const myId = S.profile.id;
@@ -621,7 +623,7 @@ async function completeForm(l) {
 
 /* manager: pick an instructor (shows how busy they are that day) */
 async function pickInstructor({ title, dateISO, current, submit = 'Assign', extra = '', onPick }) {
-  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  const instrs = S.staff.filter(p => p.active && teaches(p));
   let load = {};
   if (dateISO) { const d = localDate(new Date(dateISO)); const ls = must(await sb.from('lessons').select('instructor_id,starts_at,ends_at').eq('status','scheduled').gte('starts_at', toISO(d,'00:00')).lt('starts_at', toISO(addDays(d,1),'00:00')));
     ls.forEach(l => load[l.instructor_id] = (load[l.instructor_id]||0) + durMin(l.starts_at, l.ends_at)); }
@@ -792,7 +794,7 @@ PAGES.schedule = async () => {
   if (who) q = q.eq('instructor_id', who);
   const [lessons, sessions] = await Promise.all([ q.then(must), sb.from('class_sessions').select(SESS_SEL).gte('date', monday).lte('date', addDays(monday,6)).order('start_time').then(must), loadForf() ]);
   const sess = who ? sessions.filter(s => sessTeacher(s) === who || (!s.taught_by && (s.classes?.instructor_ids||[]).includes(who))) : sessions;
-  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  const instrs = S.staff.filter(p => p.active && teaches(p));
   const go = (w, i) => location.hash = `#/schedule?w=${w}&i=${i}`;
   const days = [...Array(7)].map((_,i) => addDays(monday,i));
   pg.innerHTML = `<div class="row mb">
@@ -862,7 +864,7 @@ PAGES.slots = async () => {
     <div class="card"><div class="bd np tw">${slots.length ? `<table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th>${isMgr()?'<th>Instructor</th>':''}<th>Area / note</th><th>Status</th><th></th></tr></thead><tbody>${slots.map(o => `<tr><td class="c-time"><b>${fmtDs(o.starts_at)}</b></td><td>${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}<div class="sub">${hrs(durMin(o.starts_at,o.ends_at))}</div></td>${isMgr()?`<td>${esc(staffName(o.instructor_id))}</td>`:''}<td>${esc(o.area||'')}${o.note?`<div class="sub">${esc(o.note)}</div>`:''}</td><td><span class="st ${stLbl[o.status][0]}">${stLbl[o.status][1]}</span>${askers(o.id).length?`<div class="sub">${esc(askers(o.id).join(', '))}</div>`:''}</td><td class="c-act">${askers(o.id).length?'<a class="btn sm p" href="#/messages">See request</a>':''}${o.status!=='booked'?`<button class="btn sm" data-del="${o.id}">Remove</button>`:''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No open spots posted. Tap “Add open spot” when you have free time.</div>'}</div></div>`;
   pg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { try { must(await sb.from('open_slots').delete().eq('id', b.dataset.del)); toast('Removed'); route(); } catch(e) { toast(friendly(e), true); } });
   document.getElementById('ns').onclick = () => { const me = S.staffMap[S.profile.id] || {};
-    modal({ title:'Add an open spot', body:`${isMgr()?sel('instructor_id','Instructor', S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)).map(p=>[p.id,p.full_name]), isInstr()?S.profile.id:''):''}
+    modal({ title:'Add an open spot', body:`${isMgr()?sel('instructor_id','Instructor', S.staff.filter(p=>p.active&&teaches(p)).map(p=>[p.id,p.full_name]), teacherView()?S.profile.id:''):''}
       <div class="fr3">${inp('date','Date', addDays(localDate(),1), 'date','required')}${inp('start','From', '15:00', 'time','required step="900"')}${inp('end','Until', '17:00', 'time','required step="900"')}</div>
       ${inp('area','Area (where you\'ll be)', me.area||'', 'text','placeholder="Exeter / Hampton"')}${inp('note','Note for students (optional)', '', 'text','placeholder="Can pick up from school"')}`,
       submit:'Post open spot', onSubmit: async (d) => { const a = toISO(d.date, d.start), b = toISO(d.date, d.end); if (b <= a) throw new Error('End time must be after start.');
@@ -1284,7 +1286,7 @@ PAGES.classes = async () => {
 };
 function classForm(c) {
   c = c || {};
-  const instrs = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+  const instrs = S.staff.filter(p => p.active && teaches(p));
   const DAYS = [[1,'Mon'],[2,'Tue'],[3,'Wed'],[4,'Thu'],[5,'Fri'],[6,'Sat'],[0,'Sun']];
   const isNew = !c.id;
   const t12 = (t) => { const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}${m ? ':' + String(m).padStart(2, '0') : ''}`; };
@@ -1547,7 +1549,7 @@ PAGES.class = async (id, tab, sub, step) => {
             <td class="small">${nx ? `${fmtDT(nx)}${bookedN(x.id) > 1 ? `<div class="muted">+${bookedN(x.id)-1} more</div>` : ''}` : doneHrs(x) ? '<span class="st green">Hours done ✓</span>' : '<span class="red">None booked</span>'}${fd ? `<div><span class="badge red">Forfeit $${fd} due</span></div>` : ''}</td>
             <td class="c-act">${doneHrs(x) ? '' : `<button class="btn sm ${nx?'':'p'}" data-sch="${x.id}" ${fd?'title="The forfeit fee must be paid before the next drive"':''}>${ic('cal')}Schedule</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No students in this class yet.</td></tr>'}
         </tbody></table></div></div>`;
-      ct.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => lessonForm({ studentId: b.dataset.sch, instructorId: S.profile.role === 'instructor' ? S.profile.id : undefined }));
+      ct.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => lessonForm({ studentId: b.dataset.sch, instructorId: teacherView() ? S.profile.id : undefined }));
       return;
     }
   }
@@ -1568,7 +1570,7 @@ PAGES.class = async (id, tab, sub, step) => {
     if (sessions.length && totalSessMin < 1800) warn.push(`Only ${hrs(totalSessMin)} scheduled — NH requires at least 30 classroom hours.`);
     if (sessions.length && !mc) warn.push('No session is marked as the 45-min motorcycle safety segment.'); if (sessions.length && !tt) warn.push('No session is marked as the 45-min tractor-trailer awareness segment.');
     const missing = [...Array(15)].map((_,i)=>i+1).filter(n => !sessions.some(x => x.class_no === n));
-    const teachers = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role));
+    const teachers = S.staff.filter(p => p.active && teaches(p));
     ct.innerHTML = `${warn.map(w=>`<div class="alert">${esc(w)}</div>`).join('')}
       ${sessions.length && missing.length ? `<div class="alert small">Not scheduled yet: Class ${missing.join(', ')}</div>`:''}
       <div class="card"><div class="hd"><h3>Classes 1–15</h3><span class="sp"></span>${isMgr()?`<button class="btn sm ${sessions.length?'':'p'}" id="gen">Generate 15 classes</button><button class="btn sm" id="ads">${ic('plus')}Add one</button>`:''}</div>
@@ -1632,7 +1634,7 @@ PAGES.class = async (id, tab, sub, step) => {
     }
 
     ct.innerHTML = head + `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="ss" style="max-width:420px;font-size:1.05em">${sessions.map(x=>`<option value="${x.id}" ${x.id===sess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)} · ${esc(classChapters(x.class_no))}</option>`).join('')}</select><span class="sp"></span>
-        ${canMark?`<label class="small">Taught by <select class="i" id="tb" style="width:auto;display:inline-block">${[['', staffName(c.instructor_id)+' (class instructor)']].concat(S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)&&p.id!==c.instructor_id).map(p=>[p.id,p.full_name])).map(([v,l])=>`<option value="${v}" ${(sess.taught_by||'')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`:''}</div>
+        ${canMark?`<label class="small">Taught by <select class="i" id="tb" style="width:auto;display:inline-block">${[['', staffName(c.instructor_id)+' (class instructor)']].concat(S.staff.filter(p=>p.active&&teaches(p)&&p.id!==c.instructor_id).map(p=>[p.id,p.full_name])).map(([v,l])=>`<option value="${v}" ${(sess.taught_by||'')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`:''}</div>
         <div class="team mt"><span class="small muted">Teaching team</span>${[c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(x => `<span class="tchip">${esc(staffName(x))}${x === c.instructor_id ? ' <i>lead</i>' : ''}</span>`).join('')}${canMark ? `<button type="button" class="btn sm g" id="addt">${ic('plus')}Add instructor</button>` : ''}</div>
         <div class="tonight mt"><div class="cno big">${sess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(sess.class_no) || 'No chapters set')}</div><div class="small muted">${fmtD(sess.date)} · ${fmtTime(sess.start_time)}–${fmtTime(sess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>
       ${seqs.length ? `<div class="card"><div class="hd"><h3>Who's here?</h3><span class="sp"></span>${canMark?`<button class="btn" id="allp">Everyone's here</button>`:''}</div>
@@ -1647,7 +1649,7 @@ PAGES.class = async (id, tab, sub, step) => {
       const joins = tb.value && tb.value !== c.instructor_id && !(c.instructor_ids||[]).includes(tb.value);
       toast('Saved — pay goes to ' + (tb.value ? staffName(tb.value) : staffName(c.instructor_id)) + (joins ? ` · ${staffName(tb.value)} joins the teaching team` : '')); if (joins) route(); } catch(e) { toast(friendly(e), true); } };
     const addt = ct.querySelector('#addt'); if (addt) addt.onclick = () => { const team = [c.instructor_id].concat(c.instructor_ids||[]);
-      const opts = S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role) && !team.includes(p.id));
+      const opts = S.staff.filter(p => p.active && teaches(p) && !team.includes(p.id));
       if (!opts.length) return toast('Every teacher is already on this class');
       modal({ title:'Add an instructor', submit:'Add to class', body:`${sel('who','Instructor', opts.map(p => [p.id, p.full_name]))}<div class="small muted">They'll be on the teaching team for the rest of this class — it shows on their Today screen and they can take attendance and grades.</div>`,
         onSubmit: async (d) => { must(await sb.rpc('join_class', { p_class: id, p_instructor: d.who })); toast(`${staffName(d.who)} added to ${c.code}`); route(); } }); };
@@ -2012,7 +2014,7 @@ PAGES.import = async () => {
   const draw = () => {
     const sum = res ? I.summarize(I.toPayload(res, [...picked], { today })) : null;
     const pay = res ? I.toPayload(res, [...picked], { today }) : null;
-    const staffFirst = new Set(S.staff.filter(p => p.active && ['instructor','admin'].includes(p.role)).map(p => p.full_name.split(' ')[0].toLowerCase()));
+    const staffFirst = new Set(S.staff.filter(p => p.active && teaches(p)).map(p => p.full_name.split(' ')[0].toLowerCase()));
     const missingStaff = pay ? [...new Set(pay.students.flatMap(st => (st.lessons || []).map(l => l.instructor)).concat(pay.classes.map(c => c.instructor)).filter(Boolean))].filter(n => !staffFirst.has(n.split(' ')[0].toLowerCase())).sort() : [];
     const TYPE = { gradebook:'Grades & attendance', drive_sheet:'Student drive sheet', student_form:'Student info form', weekly_schedule:'Weekly schedule', unknown:'Not recognized' };
     pg.innerHTML = `
@@ -2113,7 +2115,7 @@ PAGES.fleet = async () => {
   const pg = shell('Fleet', isMgr() ? `<button class="btn p" id="nv">${ic('plus')}<span class="hide-m">Add vehicle</span></button>` : '');
   S.vehicles = must(await sb.from('vehicles').select('*').order('plate'));
   const form = (v={}) => modal({ title: v.id?'Edit vehicle':'Add vehicle', body:`<div class="fr">${inp('plate','License plate', v.plate||'', 'text','required')}${inp('description','Vehicle', v.description||'', 'text','placeholder="2024 Ford Bronco — white"')}</div>
-    ${sel('instructor_id','Assigned instructor', [['','— unassigned —']].concat(S.staff.filter(p=>p.active&&['instructor','admin'].includes(p.role)).map(p=>[p.id,p.full_name])), v.instructor_id||'')}
+    ${sel('instructor_id','Assigned instructor', [['','— unassigned —']].concat(S.staff.filter(p=>p.active&&teaches(p)).map(p=>[p.id,p.full_name])), v.instructor_id||'')}
     <div class="b small mb">Safety checks</div>${CHECKS.map(([k,l])=>chk(k,l,v[k])).join('')}${v.id?chk('active','In service', v.active):''}`,
     onSubmit: async (d) => { const row = { plate:d.plate.toUpperCase(), description:d.description||null, instructor_id:d.instructor_id||null }; CHECKS.forEach(([k])=>row[k]=!!d[k]); if (v.id) row.active = !!d.active;
       if (v.id) must(await sb.from('vehicles').update(row).eq('id', v.id)); else must(await sb.from('vehicles').insert(row)); toast('Vehicle saved'); route(); } });
@@ -2188,7 +2190,7 @@ PAGES.payroll = async () => {
     const prate = Number(r.private_hour || 0);
     const total = (cls + drive + obs + forf)/60*rate + (priv + pforf)/60*prate + misc;
     const hours = cls + drive + obs + forf + priv + pforf;
-    return { p, rate, prate, cls, drive, obs, forf: forf + pforf, sforf: forf, pforf, priv, hours, misc, total }; }).filter(r => isMgr() ? (r.cls||r.drive||r.priv||r.forf||r.misc||['instructor','admin'].includes(r.p.role)) : true);
+    return { p, rate, prate, cls, drive, obs, forf: forf + pforf, sforf: forf, pforf, priv, hours, misc, total }; }).filter(r => isMgr() ? (r.cls||r.drive||r.priv||r.forf||r.misc||teaches(r.p)) : true);
   const seeRate = isAdmin() || !isMgr();
   const T = rows.reduce((a,r) => { ['cls','drive','obs','priv','forf','hours','misc','total'].forEach(k => a[k] += r[k]); return a; }, { cls:0, drive:0, obs:0, priv:0, forf:0, hours:0, misc:0, total:0 });
   pg.innerHTML = `<div class="row mb"><button class="btn sm" id="pw">${ic('left')}</button><b>${fmtD(monday)} – ${fmtD(sunday)}</b><button class="btn sm" id="nw">${ic('right')}</button><button class="btn sm" id="tw">This week</button></div>
@@ -2328,7 +2330,12 @@ PAGES.settings = async () => {
       <div class="row"><button class="btn" id="exp">Download student records (CSV)</button></div></div></div>` : ''}
     <div class="card mt"><div class="hd"><h3>Text messages</h3><span class="sp"></span><a class="btn sm p" href="#/texts">Open text log</a></div><div class="bd small">Booking texts and 48 h / 24 h reminders are created automatically. Texting is <b>${S.settings.texts_live===true?'ON':'OFF'}</b>.</div></div>
     <div class="card mt" style="display:none"><div class="hd"><h3>Text reminders (GHL — next phase)</h3></div><div class="bd small">Booked more than 48 hrs ahead → text at 48 hrs (24 hrs left to make changes) and at 24 hrs (“your instructor will pick you up…”). Booked inside 24 hrs → one confirmation text right away, no reminders.</div></div>`;
-  if (S.profile.role === 'developer') squareCard(pg.querySelector('#sqcard'));
+  if (S.profile.role === 'developer') {
+    squareCard(pg.querySelector('#sqcard'));
+    const tc = document.createElement('div'); tc.className = 'card mb'; tc.innerHTML = `<div class="bd row" style="gap:12px"><label class="chk" style="margin:0"><input type="checkbox" id="iteach" ${S.profile.teaches ? 'checked' : ''}> <b>I also teach</b></label><span class="small muted">Shows you as a teacher: other staff can see you, you can be put on classes and drives, and you open on your Today schedule. You keep developer access.</span></div>`;
+    pg.querySelector('#sqcard').after(tc);
+    tc.querySelector('#iteach').onchange = async (e) => { try { must(await sb.from('profiles').update({ teaches: e.target.checked }).eq('id', S.profile.id)); toast(e.target.checked ? 'You\'re set as a teacher too' : 'Teacher view off'); await start(); } catch (x) { toast(friendly(x), true); e.target.checked = !e.target.checked; } };
+  }
   if (!isAdmin()) pg.querySelectorAll('#sf input, #lf textarea, #pf input, #pf textarea').forEach(i => i.disabled = true);
   pg.querySelector('#pf').onsubmit = async (e) => { e.preventDefault(); if (!isAdmin()) return; const fd = Object.fromEntries(new FormData(e.target));
     const programs = PROGRAMS().map((p, i) => ({ ...p, key: fd['pk_'+i], name: (fd['pn_'+i]||'').trim() || p.name, price: Number(fd['pp_'+i])||0, schedule: (fd['ps_'+i]||'').trim(), detail: (fd['pd_'+i]||'').trim() }));
