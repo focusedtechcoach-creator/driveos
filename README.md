@@ -55,3 +55,7 @@ A new school starts in **demo mode** (`settings.demo_mode = true`), so the app c
 ## State forms
 
 `app/forms/dsmv99.pdf` and `app/forms/dsmv111.pdf` are the NH DMV's own fillable forms (Rev. 3/22). The app fills their fields with pdf-lib (`app/vendor/pdf-lib.min.js`) and opens the result to print, so what is mailed is the official form. DSMV 99 holds 30 students and DSMV 111 holds 33; if there are more, extra copies are added to the same PDF. The copies here have the DMV's edit lock removed (it has no password) so they can be filled. If the DMV issues a new revision, replace the file and check the field names in `print99` / `print111`.
+
+## Square keys
+
+The developer login has a **Square card payments** card at the top of Settings. Paste the access token, location ID and webhook signature key there, and pick Sandbox or Production. Keys are stored encrypted in Supabase Vault (migration 0015). The app can set a key but never read it back; it only shows the last 4 characters. Only the payment edge functions can read the full value. "Test connection" looks up the Square location and charges nothing. Edge Function secrets with the same names still work as a fallback.

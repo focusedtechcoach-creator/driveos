@@ -2174,12 +2174,52 @@ async function wireDemo(pg) {
       S.settings.demo_mode = false; S.settings.went_live_at = new Date().toISOString();
       toast(`You're live. Deleted ${r.students} sample students, ${r.drives} drives and ${r.files} files.`); route(); } });
 }
+/* ---- Square keys (developer login only). Saved encrypted in the backend (Supabase Vault); the browser can set a key but never read it back. ---- */
+async function squareCard(el) {
+  if (!el) return;
+  const KEYS = [['SQUARE_ACCESS_TOKEN','Access token','Square Developer → your app → Credentials → Production → Access token', true],
+    ['SQUARE_LOCATION_ID','Location ID','Square Developer → your app → Locations (or Square Dashboard → Account → Locations)', false],
+    ['SQUARE_WEBHOOK_SIGNATURE_KEY','Webhook signature key','Square Developer → your app → Webhooks → your subscription → Signature key', true]];
+  const hook = `${CFG.supabaseUrl}/functions/v1/square-webhook`;
+  const draw = async () => {
+    let st = [], err = '';
+    try { st = must(await sb.rpc('integration_status')); } catch (e) { err = friendly(e); }
+    const have = Object.fromEntries((st||[]).map(r => [r.name, r]));
+    const env = have.SQUARE_ENV?.hint || 'sandbox';
+    const ready = KEYS.every(([k]) => have[k]);
+    el.innerHTML = `<div class="card mb"><div class="hd"><h3>Square card payments</h3><span class="badge ${ready ? (env === 'production' ? 'green' : 'amber') : 'red'}">${ready ? (env === 'production' ? 'Live' : 'Test mode (sandbox)') : 'Not set up'}</span><span class="sp"></span><span class="small muted">Developer only</span></div><div class="bd">
+      ${err ? `<div class="note"><div><b>The secure key store isn't installed yet.</b><div class="small">${esc(err)}</div></div></div>` : ''}
+      <p class="small">Paste the school's Square keys here when you're ready to take cards. They're saved encrypted on the server. After saving, nobody can read them back in the app — you only see the last 4 characters. Leave a box empty to keep what's saved.</p>
+      <form id="sqf">${KEYS.map(([k, label, where, secret]) => `<label class="f"><span>${label} ${have[k] ? `<span class="badge green">Saved${secret ? ' · ends ' + esc(have[k].hint) : ': ' + esc(have[k].hint)}</span>` : '<span class="badge">Not set</span>'}</span>
+          <input class="i" name="${k}" type="${secret ? 'password' : 'text'}" autocomplete="off" autocapitalize="off" spellcheck="false" data-nd placeholder="${have[k] ? 'Leave empty to keep the saved one' : 'Paste here'}">
+          <div class="small muted">${esc(where)}</div></label>`).join('')}
+        ${sel('SQUARE_ENV', 'Environment', [['sandbox','Sandbox — test cards only, no real money'],['production','Production — real card payments']], env)}
+        <label class="f"><span>Webhook URL — paste into Square (Webhooks → Add subscription, event: payment.updated)</span><div class="row"><input class="i" readonly value="${esc(hook)}" id="sqhook" data-nd><button type="button" class="btn sm" id="sqcopy">Copy</button></div></label>
+        <div class="row"><button class="btn p" ${err ? 'disabled' : ''}>Save keys</button><button type="button" class="btn" id="sqtest" ${ready ? '' : 'disabled'}>Test connection</button>${Object.keys(have).length ? '<span class="sp"></span><button type="button" class="btn g" id="sqclr">Remove all keys</button>' : ''}</div>
+        <div class="small mt" id="sqres"></div></form></div></div>`;
+    el.querySelector('#sqcopy').onclick = async () => { try { await navigator.clipboard.writeText(hook); toast('Copied'); } catch (e) { el.querySelector('#sqhook').select(); } };
+    el.querySelector('#sqf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+      const env2 = d.SQUARE_ENV, changes = KEYS.map(([k]) => [k, String(d[k]||'').trim()]).filter(([, v]) => v);
+      if (env2 === 'production' && env !== 'production' && !confirm('Switch Square to PRODUCTION? Families will be charged real money.')) return;
+      try { for (const [k, v] of changes) must(await sb.rpc('integration_set', { p_name:k, p_value:v }));
+        if (env2 !== env || !have.SQUARE_ENV) must(await sb.rpc('integration_set', { p_name:'SQUARE_ENV', p_value:env2 }));
+        toast(changes.length ? 'Square keys saved' : 'Saved'); draw(); } catch (x) { toast(friendly(x), true); } };
+    const clr = el.querySelector('#sqclr'); if (clr) clr.onclick = async () => { if (!confirm('Remove all Square keys? Card payments stop until they are entered again.')) return;
+      try { for (const k of ['SQUARE_ACCESS_TOKEN','SQUARE_LOCATION_ID','SQUARE_WEBHOOK_SIGNATURE_KEY','SQUARE_ENV']) must(await sb.rpc('integration_set', { p_name:k, p_value:'' })); toast('Square keys removed'); draw(); } catch (x) { toast(friendly(x), true); } };
+    el.querySelector('#sqtest').onclick = async () => { const out = el.querySelector('#sqres'); out.textContent = 'Checking with Square…';
+      try { const r = await callEdge('square-checkout', { action:'check' });
+        out.innerHTML = `<span class="badge green">Connected</span> ${esc(r.name || '')} · ${esc(r.env)} · location ${esc(r.status || '')}${r.currency ? ' · ' + esc(r.currency) : ''}. Nothing was charged.`; }
+      catch (x) { out.innerHTML = `<span class="badge red">Not connected</span> ${esc(friendly(x))}`; } };
+  };
+  draw();
+}
+
 PAGES.settings = async () => {
   const pg = shell('Settings'); setTimeout(() => wireDemo(pg), 0);
   const st = S.settings;
   const profs = must(await sb.from('profiles').select('role, active'));
   const cnt = (roles) => profs.filter(p => roles.includes(p.role) && p.active).length;
-  pg.innerHTML = demoCard() + `<div class="card mb"><div class="hd"><h3>Users &amp; logins</h3><span class="sp"></span><a class="btn p" href="#/users">${ic('users')}Manage users</a></div>
+  pg.innerHTML = demoCard() + (S.profile.role === 'developer' ? '<div id="sqcard"></div>' : '') + `<div class="card mb"><div class="hd"><h3>Users &amp; logins</h3><span class="sp"></span><a class="btn p" href="#/users">${ic('users')}Manage users</a></div>
     <div class="bd"><div class="grid g4 stats">${[['Admin',['admin']],['Teachers',['instructor']],['Parents',['parent']],['Students',['student']]].map(([l,r]) => `<a class="card stat" href="#/users?r=${r[0]}" style="color:inherit"><div class="l">${l}</div><div class="v">${cnt(r)}</div><div class="s">active logins</div></a>`).join('')}</div>
     <p class="small muted" style="margin:12px 0 0">Admin holds the master key: edit any login, reset passwords, turn logins on/off and log in as any user to see exactly what they see. Every action is recorded.</p></div></div>
     <div class="grid g2"><div class="card"><div class="hd"><h3>School policies</h3></div><div class="bd"><form id="sf">
@@ -2209,6 +2249,7 @@ PAGES.settings = async () => {
       <div class="row"><button class="btn" id="exp">Download student records (CSV)</button></div></div></div>` : ''}
     <div class="card mt"><div class="hd"><h3>Text messages</h3><span class="sp"></span><a class="btn sm p" href="#/texts">Open text log</a></div><div class="bd small">Booking texts and 48 h / 24 h reminders are created automatically. Texting is <b>${S.settings.texts_live===true?'ON':'OFF'}</b>.</div></div>
     <div class="card mt" style="display:none"><div class="hd"><h3>Text reminders (GHL — next phase)</h3></div><div class="bd small">Booked more than 48 hrs ahead → text at 48 hrs (24 hrs left to make changes) and at 24 hrs (“your instructor will pick you up…”). Booked inside 24 hrs → one confirmation text right away, no reminders.</div></div>`;
+  if (S.profile.role === 'developer') squareCard(pg.querySelector('#sqcard'));
   if (!isAdmin()) pg.querySelectorAll('#sf input, #lf textarea, #pf input, #pf textarea').forEach(i => i.disabled = true);
   pg.querySelector('#pf').onsubmit = async (e) => { e.preventDefault(); if (!isAdmin()) return; const fd = Object.fromEntries(new FormData(e.target));
     const programs = PROGRAMS().map((p, i) => ({ ...p, key: fd['pk_'+i], name: (fd['pn_'+i]||'').trim() || p.name, price: Number(fd['pp_'+i])||0, schedule: (fd['ps_'+i]||'').trim(), detail: (fd['pd_'+i]||'').trim() }));

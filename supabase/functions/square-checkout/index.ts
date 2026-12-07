@@ -1,6 +1,7 @@
 // DriveOS — create a Square payment link for what a student owes (plus the card fee).
 // Who can start one: staff, the student's payer (parent, or the student when payer = student), or anyone holding a valid pay/forfeit text link.
-// Secrets (set in Supabase → Edge Functions → Secrets, never in code): SQUARE_ACCESS_TOKEN, SQUARE_LOCATION_ID, SQUARE_ENV ("production" or "sandbox").
+// Keys: SQUARE_ACCESS_TOKEN, SQUARE_LOCATION_ID, SQUARE_ENV ("production" or "sandbox"). Entered by the developer in the app (Settings → Square),
+// stored encrypted in Supabase Vault and read here with integration_get. Edge Function secrets with the same names still work as a fallback.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = {
@@ -25,15 +26,30 @@ async function caller(req: Request) {
   const { data: p } = await admin.from("profiles").select("*").eq("id", data.user.id).eq("active", true).maybeSingle();
   return p;
 }
+async function key(name: string) {
+  const { data } = await admin.rpc("integration_get", { p_name: name });
+  return (typeof data === "string" && data) || Deno.env.get(name) || "";
+}
 const money = (n: number) => Math.round(n * 100) / 100;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const b = await req.json();
-    const ACCESS = Deno.env.get("SQUARE_ACCESS_TOKEN"), LOC = Deno.env.get("SQUARE_LOCATION_ID");
+    const [ACCESS, LOC, ENV] = await Promise.all([key("SQUARE_ACCESS_TOKEN"), key("SQUARE_LOCATION_ID"), key("SQUARE_ENV")]);
+    const env = ENV === "production" ? "production" : "sandbox";
+    const base = env === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
+    // Developer's "Test connection": read-only lookup of the location. Charges nothing.
+    if (b.action === "check") {
+      const me = await caller(req);
+      if (!me || me.role !== "developer") return json({ error: "Developer only." }, 403);
+      if (!ACCESS || !LOC) return json({ error: "Enter the access token and location ID first." }, 400);
+      const r = await fetch(`${base}/v2/locations/${encodeURIComponent(LOC)}`, { headers: { "Authorization": `Bearer ${ACCESS}`, "Square-Version": "2025-01-23" } });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) return json({ error: `Square said ${r.status}: ${j?.errors?.[0]?.detail || "check the token, location ID and environment (sandbox vs production)"}` }, 400);
+      return json({ ok: true, env, name: j.location?.name, status: j.location?.status, currency: j.location?.currency });
+    }
     if (!ACCESS || !LOC) return json({ error: "Card payments aren't set up yet. Please call the office to pay." }, 503);
-    const base = (Deno.env.get("SQUARE_ENV") || "sandbox") === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
 
     let studentId: string | null = null, me: any = null, label = "Balance";
     if (b.token) {
@@ -48,7 +64,7 @@ Deno.serve(async (req) => {
       if (!me) return json({ error: "Please sign in." }, 401);
       studentId = b.student_id;
       if (!studentId) return json({ error: "Pick a student." }, 400);
-      const staff = ["developer", "admin", "instructor"].includes(me.role);
+      const staff = ["developer", "admin", "office", "instructor"].includes(me.role);
       if (!staff) {
         const { data: s } = await admin.from("students").select("payer").eq("id", studentId).maybeSingle();
         const { data: link } = await admin.from("student_users").select("relation").eq("student_id", studentId).eq("profile_id", me.id).maybeSingle();

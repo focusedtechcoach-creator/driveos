@@ -1,12 +1,15 @@
 // DriveOS — Square webhook: when a checkout's payment completes, record it in payments (the receipt text goes out from the database trigger).
-// Secrets: SQUARE_WEBHOOK_SIGNATURE_KEY, and SQUARE_WEBHOOK_URL (the exact URL entered in Square's webhook subscription).
+// Signature key: entered by the developer in the app (Settings → Square), stored encrypted in Vault (Edge Function secret SQUARE_WEBHOOK_SIGNATURE_KEY also works).
+// SQUARE_WEBHOOK_URL (optional secret) must match the URL entered in Square; it defaults to this function's own URL.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const ok = (msg = "ok", status = 200) => new Response(msg, { status });
 
 async function validSignature(raw: string, sig: string | null) {
-  const key = Deno.env.get("SQUARE_WEBHOOK_SIGNATURE_KEY"), url = Deno.env.get("SQUARE_WEBHOOK_URL");
+  const { data: vk } = await admin.rpc("integration_get", { p_name: "SQUARE_WEBHOOK_SIGNATURE_KEY" });
+  const key = (typeof vk === "string" && vk) || Deno.env.get("SQUARE_WEBHOOK_SIGNATURE_KEY");
+  const url = Deno.env.get("SQUARE_WEBHOOK_URL") || `${Deno.env.get("SUPABASE_URL")}/functions/v1/square-webhook`;
   if (!key || !url || !sig) return false;
   const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(url + raw)));
