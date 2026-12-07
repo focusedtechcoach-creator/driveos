@@ -46,6 +46,13 @@ A new school starts in **demo mode** (`settings.demo_mode = true`), so the app c
 - **Go live** (type `GO LIVE`) deletes every demo record, file and demo login, keeps real accounts, settings and locations, and turns demo mode off permanently. From then on the 5-year retention rules apply with no bypass.
 - The spreadsheet importer only runs after Go live, so real records never mix with demo data.
 
+## Curriculum (0017)
+
+- **Curriculum** in the menu (and Settings). Admin, Office and Developer edit; teachers view. Every curriculum must cover the whole NH Driver's Manual (DSMV 360, Rev. 11/25) before it can be published; a published version is locked so class records never change ("New version" makes an editable copy).
+- Run `0017_curriculum.sql`, then `0017b_curriculum_seed.sql` (manual sections, the manual's 100 review questions, "Standard 15-class"; regenerate with `supabase/seed/manual.py`). Once the app code is live, run `0017c_curriculum_live.sql` so new classes use Standard 15-class.
+- Each class has `classes.curriculum_version_id`. Units (`curriculum_units`) share one seq space, so `chapter_marks.outline_seq` and `grade_items.outline_seq` keep working. The old `course_outline` rows are version 1 of "Original course outline"; existing classes and spreadsheet imports stay on it.
+- Once a class has attendance or grades, its curriculum can't change. Make-up suggestions only list classes on the same curriculum version.
+
 ## Records
 
 - Graduated students' records lock when the green card is issued. An Admin can open a 30-minute correction window with a written reason; it is logged.

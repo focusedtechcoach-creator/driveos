@@ -357,7 +357,7 @@ function navItems() {
   if (S.profile.role === 'parent') return [['billing','Payments','card']];
   if (!isStaff()) { const pays = (S.myStudents || []).some(x => x.payer === 'student');
     return [['home','Home','home'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat']].concat(pays ? [['billing','Payments','card']] : []); }
-  const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['slots','Open spots','plus']];
+  const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book'],['slots','Open spots','plus']];
   items.push(['payments','Payments','card']);
   if (isMgr()) items.push(['records','Records','archive']);
   items.push(['fleet','Fleet','car']);
@@ -394,7 +394,7 @@ async function route() {
   if (!S.profile) return;
   const [page, ...args] = (location.hash.slice(2).split('?')[0] || defPage()).split('/');
   if (page === 'requests' && isStaff()) { location.hash = '#/messages'; return; }
-  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
+  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
   const fn = PAGES[allowed.includes(page) ? page : defPage()];
   refreshCounts();
   try { await Promise.all([isMgr() ? loadPay() : null, isStaff() ? loadDocWait() : null]); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
@@ -426,9 +426,33 @@ const placeLine = (label, t) => { if (!t) return ''; const p = placeParts(t), ur
   return `<div class="place"><span class="pl-l">${label}</span><a href="${url}" ${url.startsWith('http') ? 'target="_blank" rel="noopener"' : ''} onclick="event.stopPropagation()">${ic('pin')}${p.kind ? `<b>${p.kind}</b> · ` : ''}${esc(p.addr)}</a></div>`; };
 const placesHtml = (l) => placeLine('Pick up', l.pickup) + placeLine('Drop off', l.dropoff);
 const LIST = (k) => { const v = S.settings[k]; return Array.isArray(v) ? v : []; };
-let OUTLINE = [];
-async function loadOutline() { if (!OUTLINE.length) OUTLINE = must(await sb.from('course_outline').select('*').order('seq')); return OUTLINE; }
-const classChapters = (n) => OUTLINE.filter(o => o.class_no === n).map(o => o.label).join(' & ');
+/* ---------- curriculum (each class follows one curriculum version) ---------- */
+// UNITS = every unit of every curriculum version. A unit's seq is unique across versions, so
+// chapter_marks.outline_seq / grade_items.outline_seq always point at exactly one unit.
+let UNITS = [], CLASS_VER = {}, VERSIONS = [], LEGACY_VER = null;
+async function loadOutline(force) {
+  if (UNITS.length && !force) return UNITS;
+  const [u, r, c, v] = await Promise.all([
+    sb.from('curriculum_units').select('*').order('sort').then(must),
+    sb.from('unit_manual_refs').select('*').then(must),
+    sb.from('classes').select('id,curriculum_version_id').then(must),
+    sb.from('curriculum_versions').select('*, curricula(id,name,is_default)').order('version_no').then(must) ]);
+  const refs = {}; r.forEach(x => (refs[x.unit_seq] = refs[x.unit_seq] || []).push(x.section_id));
+  u.forEach(x => { x.refs = refs[x.seq] || []; x.chapter = (String(x.title||'').match(/^Textbook chapter (\d+)$/) || [])[1] || null; });
+  UNITS = u; VERSIONS = v; CLASS_VER = Object.fromEntries(c.map(x => [x.id, x.curriculum_version_id]));
+  LEGACY_VER = (v.find(x => x.status === 'legacy') || {}).id || null;
+  return UNITS;
+}
+const verOf = (classId) => (classId && CLASS_VER[classId]) || LEGACY_VER;
+const outlineFor = (classId) => UNITS.filter(o => o.version_id === verOf(classId));
+const unitBySeq = (seq) => UNITS.find(o => o.seq === Number(seq));
+const classCount = (classId) => Math.max(0, ...outlineFor(classId).map(o => o.class_no));
+const verClassCount = (vid) => Math.max(0, ...UNITS.filter(o => o.version_id === vid).map(o => o.class_no));
+const classChapters = (n, classId) => outlineFor(classId).filter(o => o.class_no === n).map(o => o.label).join(' & ');
+const verName = (vid) => { const v = VERSIONS.find(x => x.id === vid); return v ? `${v.curricula?.name || 'Curriculum'} · v${v.version_no}` : '—'; };
+const newClassVer = () => (VERSIONS.find(v => v.status === 'published' && v.curricula?.is_default) || {}).id || LEGACY_VER;
+// the units a student must attend for class #n (make-ups map by class number into the student's own curriculum)
+const unitsForStudentClass = (student, n) => outlineFor(student.class_id).filter(o => o.class_no === n);
 const passPct = () => Number(S.settings.passing_pct ?? 75);
 
 /* ---------------- shared data ---------------- */
@@ -683,7 +707,7 @@ const sessTeacher = (s) => s.taught_by || s.classes?.instructor_id;
 const iTeach = (s) => s.taught_by === S.profile.id || (!s.taught_by && (s.classes?.instructor_id === S.profile.id || (s.classes?.instructor_ids||[]).includes(S.profile.id)));
 const sessRow = (s, showDate) => `<div class="drv teach" onclick="location.hash='#/class/${s.class_id}/teach/${s.id}'">
     <div class="tm">${fmtTime(s.start_time)}<span>${showDate ? fmtDs(s.date) : hrs(sessMin(s))}</span></div>
-    <div class="inf"><div class="b">${ic('book')} Teaching <b>Class ${s.class_no || '?'}</b> · ${esc(classChapters(s.class_no) || s.topic || '')}</div>
+    <div class="inf"><div class="b">${ic('book')} Teaching <b>Class ${s.class_no || '?'}</b> · ${esc(classChapters(s.class_no, s.class_id) || s.topic || '')}</div>
       <div class="s">${esc(s.classes?.code||'')} · ${esc(s.classes?.locations?.name||'')} · ${esc(staffName(sessTeacher(s)))}</div></div>
     <div class="act"><span class="btn sm p">${s.date === localDate() ? 'Start class' : 'Open'}</span></div></div>`;
 
@@ -712,7 +736,7 @@ PAGES.today = async () => {
     const toLog = needLog.filter(l => !lessons.some(x => x.id === l.id));
     const classCard = (s) => { const dayOne = !s.classes?.onboarded_at;
       return `<a class="card hero mb" href="#/class/${s.class_id}/${dayOne ? 'dayone' : 'teach/' + s.id}"><div class="cno big">${s.class_no||'?'}</div>
-        <div class="inf"><div class="b">${dayOne ? 'Day one' : 'Class ' + (s.class_no||'?')} · ${fmtTime(s.start_time)}</div><div class="small muted">${esc(s.classes?.locations?.name||'')} · ${esc(dayOne ? 'Onboard your students' : classChapters(s.class_no))}</div></div>
+        <div class="inf"><div class="b">${dayOne ? 'Day one' : 'Class ' + (s.class_no||'?')} · ${fmtTime(s.start_time)}</div><div class="small muted">${esc(s.classes?.locations?.name||'')} · ${esc(dayOne ? 'Onboard your students' : classChapters(s.class_no, s.class_id))}</div></div>
         <span class="btn p">${dayOne ? 'Start onboarding' : 'Start class'}</span></a>`; };
     pg.innerHTML = `${licenseHtml(alerts)}${myToday.map(classCard).join('')}
       ${openReq.count ? `<a class="pill-link mb" href="#/messages">${ic('inbox')}<span>${openReq.count} drive request${openReq.count > 1 ? 's' : ''} waiting</span><span class="sp"></span>›</a>` : ''}
@@ -760,7 +784,7 @@ function lessonCells(l) {
 function sessCells(s) {
   return `<td class="c-time"><b>${fmtTime(s.start_time)}</b><div class="sub">${hrs(sessMin(s))}</div></td>
     <td class="c-who"><a class="b" href="#/class/${s.class_id}">${ic('book')} Class ${s.class_no||'?'}</a><div class="sub">${esc(s.classes?.code||'')}</div></td>
-    <td class="c-les"><b>${esc(classChapters(s.class_no)||s.topic||'')}</b><div class="sub">Classroom</div></td>
+    <td class="c-les"><b>${esc(classChapters(s.class_no, s.class_id)||s.topic||'')}</b><div class="sub">Classroom</div></td>
     <td class="c-ins">${esc(staffName(sessTeacher(s)))}${s.taught_by && s.taught_by !== s.classes?.instructor_id ? '<div class="sub amber">Substitute</div>':''}</td>
     <td class="c-obs c-room">${esc(s.classes?.locations?.name||'')}</td>
     <td class="c-st"><span class="st purple">Class</span></td>
@@ -1284,16 +1308,20 @@ PAGES.classes = async () => {
   const tbl = (list) => list.length ? `<table class="t stack"><thead><tr><th>Class</th><th>Location</th><th class="hide-m">Instructor</th><th>Dates</th><th>Students</th></tr></thead><tbody>${list.map(c => `<tr class="click" onclick="location.hash='#/class/${c.id}'"><td class="b">${esc(c.code)}<div class="small muted">${esc(progName(c.course_type))}</div></td><td>${esc(c.locations?.name||'')}</td><td class="hide-m">${esc(staffName(c.instructor_id))}</td><td class="small">${fmtD(c.start_date)} – ${fmtD(c.end_date)}<div class="muted">${esc(c.meets||'')}</div></td><td>${c.students?.[0]?.count||0} / ${c.capacity}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">None</div>';
   pg.innerHTML = (teacherView() ? `<div class="seg mb"><a href="#/classes" class="${showAll?'':'on'}">My classes</a><a href="#/classes?all=1" class="${showAll?'on':''}">All classes</a></div>` : '') + ['active','upcoming','completed'].map(k => `<div class="card mb"><div class="hd"><h3>${k[0].toUpperCase()+k.slice(1)}</h3><span class="badge">${grp[k].length}</span></div><div class="bd np tw">${tbl(grp[k])}</div></div>`).join('');
 };
-function classForm(c) {
+async function classForm(c) {
   c = c || {};
+  await loadOutline(true);
+  const curOpts = VERSIONS.filter(v => v.status === 'published' || v.id === c.curriculum_version_id || (!VERSIONS.some(x => x.status === 'published') && v.status === 'legacy'))
+    .map(v => [v.id, verName(v.id) + (v.curricula?.is_default && v.status === 'published' ? ' (default)' : '') + ` · ${verClassCount(v.id)} classes`]);
   const instrs = S.staff.filter(p => p.active && teaches(p));
   const DAYS = [[1,'Mon'],[2,'Tue'],[3,'Wed'],[4,'Thu'],[5,'Fri'],[6,'Sat'],[0,'Sun']];
   const isNew = !c.id;
   const t12 = (t) => { const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}${m ? ':' + String(m).padStart(2, '0') : ''}`; };
   const ampm = (t) => Number(t.split(':')[0]) >= 12 ? 'PM' : 'AM';
-  // the 15 class nights for a start date, number of weeks and weekdays
+  // the class nights (one per class in the curriculum) for a start date, number of weeks and weekdays
+  let NC = verClassCount(c.curriculum_version_id || newClassVer()) || 15;
   const plan = (start, weeks, days) => { const out = []; if (!start || !days.length) return out;
-    for (let k = 0; k < weeks * 7 && out.length < 15; k++) { const d = addDays(start, k); if (days.includes(new Date(d + 'T12:00:00').getDay())) out.push(d); } return out; };
+    for (let k = 0; k < weeks * 7 && out.length < NC; k++) { const d = addDays(start, k); if (days.includes(new Date(d + 'T12:00:00').getDay())) out.push(d); } return out; };
   const top = `<div class="fr">${inp('code','Class code', c.code||'', 'text','required placeholder="e.g. 1116.6P"')}${sel('location_id','Classroom', S.locations.filter(l=>l.active).map(l=>[l.id,l.name]), c.location_id)}</div>
       <div class="fr">${sel('instructor_id','Classroom instructor', instrs.map(p=>[p.id,p.full_name]), c.instructor_id || (teacherView() ? S.profile.id : ''))}${sel('course_type','Program', PROGRAMS().map(p => [p.key, p.name]).concat(c.course_type && !PROGRAMS().some(p => p.key === c.course_type) ? [[c.course_type, progName(c.course_type)]] : []), c.course_type)}</div>`;
   const when = isNew ? `
@@ -1306,6 +1334,7 @@ function classForm(c) {
   modal({ title: isNew ? 'New class' : 'Edit class', wide:true,
     body: top + when + `
       <div class="f"><span>Teaching team (can take attendance & grades)</span><div class="chipsel">${instrs.map(p=>`<label class="cs"><input type="checkbox" name="team_${p.id}" ${(c.instructor_ids||[]).includes(p.id)?'checked':''}><span>${esc(p.full_name)}</span></label>`).join('')}</div></div>
+      ${curOpts.length ? sel('curriculum_version_id','Curriculum', curOpts, c.curriculum_version_id || newClassVer()) + `<div class="small muted mb">${c.id ? 'Can only be changed before any attendance or grades are recorded.' : 'Sets the class nights, chapters and quizzes for this class.'}</div>` : ''}
       ${c.id ? sel('status','Status', [['upcoming','Upcoming'],['active','Active'],['completed','Completed']], c.status) : ''}`,
     onOpen: (f) => { if (!isNew) return;
       const q = (n) => f.querySelector(`[name=${n}]`), codeIn = q('code'); let codeAuto = true;
@@ -1325,7 +1354,7 @@ function classForm(c) {
         if (dates.length >= 15 && span < 5) bad.push('NH requires the course to run at least 5 weeks — choose fewer days per week.');
         else if (dates.length >= 15 && span < 6 && cap > 17) warn.push('Heads-up: if more than 17 students enroll, NH requires 6 weeks.');
         f.querySelector('#plan').innerHTML = bad.length ? bad.map(b => `<div class="red">✕ ${b}</div>`).join('') :
-          `<b>15 classes</b> · ${dd.sort((a,b)=>((a+6)%7)-((b+6)%7)).map(n => DAYS.find(x=>x[0]===n)[1]).join(', ')} · ${t12(q('start_time').value)}–${t12(q('end_time').value)} ${ampm(q('end_time').value)} · ends <b>${fmtDs(dates[14])}</b> (${span} weeks)${warn.map(w => `<div class="amber small">${w}</div>`).join('')}`;
+          `<b>${NC} classes</b> · ${dd.sort((a,b)=>((a+6)%7)-((b+6)%7)).map(n => DAYS.find(x=>x[0]===n)[1]).join(', ')} · ${t12(q('start_time').value)}–${t12(q('end_time').value)} ${ampm(q('end_time').value)} · ends <b>${fmtDs(dates[dates.length-1])}</b> (${span} weeks)${warn.map(w => `<div class="amber small">${w}</div>`).join('')}`;
         if (codeAuto && st) { const loc = S.locations.find(l => l.id === q('location_id').value); const h = Number((q('start_time').value || '18').split(':')[0]);
           codeIn.value = `${st.slice(5,7)}${st.slice(8,10)}.${((h + 11) % 12) + 1}${(loc?.name || '').charAt(0).toUpperCase()}`; }
       };
@@ -1340,6 +1369,7 @@ function classForm(c) {
         if (weeks < need - 0.15 && !confirm(`This class is ${weeks.toFixed(1)} weeks long. NH requires at least ${need} weeks for a class of this size. Save anyway?`)) return false;
         const row = { code:d.code, location_id:d.location_id, instructor_id:d.instructor_id, course_type:d.course_type, start_date:d.start_date, end_date:d.end_date, capacity:Number(d.capacity)||30, meets:d.meets||null, instructor_ids: team };
         if (d.status) row.status = d.status;
+        if (d.curriculum_version_id && d.curriculum_version_id !== c.curriculum_version_id) row.curriculum_version_id = d.curriculum_version_id;
         must(await sb.from('classes').update(row).eq('id', c.id)); toast('Class saved'); route(); return;
       }
       const form = document.querySelector('#modal-root form') || document;
@@ -1347,18 +1377,18 @@ function classForm(c) {
       const dates = plan(d.start_date, Number(d.weeks), dd);
       const len = sessMin({ start_time: d.start_time, end_time: d.end_time });
       if (!dd.length) throw new Error('Pick the days the class meets.');
-      if (dates.length < 15) throw new Error(`Only ${dates.length} class nights fit in ${d.weeks} weeks — add a day or more weeks.`);
+      if (dates.length < NC) throw new Error(`Only ${dates.length} class nights fit in ${d.weeks} weeks — add a day or more weeks.`);
       if (len <= 0 || len > 120) throw new Error('Each class must be 2 hours or less.');
       if (dd.length * len > 360) throw new Error('More than 6 classroom hours a week isn\'t allowed in NH.');
-      const span = Math.ceil((new Date(dates[14]) - new Date(dates[0])) / 86400000 / 7 + 0.01);
+      const span = Math.ceil((new Date(dates[NC-1]) - new Date(dates[0])) / 86400000 / 7 + 0.01);
       if (span < 5) throw new Error('NH requires the course to run at least 5 weeks — pick fewer days per week.');
       const dayNames = dd.sort((a,b)=>((a+6)%7)-((b+6)%7)).map(n => DAYS.find(x=>x[0]===n)[1]).join(' / ');
-      const row = { code:d.code, location_id:d.location_id, instructor_id:d.instructor_id, course_type:d.course_type, start_date:dates[0], end_date:dates[14],
+      const row = { code:d.code, location_id:d.location_id, instructor_id:d.instructor_id, course_type:d.course_type, start_date:dates[0], end_date:dates[NC-1], curriculum_version_id: d.curriculum_version_id || null,
         capacity:Number(d.capacity)||30, meets:`${dayNames} · ${t12(d.start_time)}–${t12(d.end_time)} ${ampm(d.end_time)}`, instructor_ids: team, status:'upcoming' };
       const r = must(await sb.from('classes').insert(row).select().single());
-      await loadOutline();
-      must(await sb.from('class_sessions').insert(dates.map((dt, k) => ({ class_id:r.id, class_no:k+1, session_no:k+1, date:dt, start_time:d.start_time, end_time:d.end_time, topic:`Class ${k+1} · ${classChapters(k+1)}` }))));
-      toast(`Class ${d.code} created with 15 class nights`); location.hash = `#/class/${r.id}/dayone`;
+      CLASS_VER[r.id] = r.curriculum_version_id;
+      must(await sb.from('class_sessions').insert(dates.map((dt, k) => ({ class_id:r.id, class_no:k+1, session_no:k+1, date:dt, start_time:d.start_time, end_time:d.end_time, topic:`Class ${k+1} · ${classChapters(k+1, r.id)}` }))));
+      toast(`Class ${d.code} created with ${NC} class nights`); location.hash = `#/class/${r.id}/dayone`;
     } });
 }
 
@@ -1392,7 +1422,7 @@ function essayModal(student, o, mark, onDone) {
       const t = f.querySelector('#et'), wc = f.querySelector('#wc');
       const upd = () => { const n = wordCount(t.value); wc.textContent = `${n} words`; wc.className = 'badge ' + (n >= 500 ? 'green' : n ? 'amber' : ''); };
       t.oninput = upd; upd();
-      try { const ms = must(await sb.rpc('find_makeup', { p_class_no: o.class_no }));
+      try { const ms = must(await sb.rpc('find_makeup', { p_class_no: o.class_no, p_version: verOf(student.class_id) }));
         f.querySelector('#mkf').innerHTML = `<div class="small b mb">Or sit in on Class ${o.class_no} at another location:</div>` + (ms.length ? ms.map(m => `<div class="row small" style="padding:4px 0"><span class="badge blue">${esc(m.class_code)}</span>${esc(m.location||'')} · ${fmtDs(m.date)} ${fmtTime(m.start_time)} · ${esc(m.instructor||'')}</div>`).join('') : '<div class="small muted">No upcoming Class ' + o.class_no + ' sessions scheduled.</div>');
       } catch (e) {}
     },
@@ -1405,11 +1435,11 @@ function essayModal(student, o, mark, onDone) {
 }
 function chapterStrip(student, marks, editable, onDone) {
   const M = Object.fromEntries(marks.map(m => [m.outline_seq, m]));
-  const html = `<div class="chstrip">${OUTLINE.map(o => { const st = markState(M[o.seq]);
+  const html = `<div class="chstrip">${outlineFor(student.class_id).map(o => { const st = markState(M[o.seq]);
     return `<button type="button" class="chc ${st}" data-seq="${o.seq}" title="${esc(o.label)}: ${MARK_LABEL[st]}"><small>Class ${o.class_no}</small>${esc(o.label)}</button>`; }).join('')}</div>
     <div class="row small mt muted"><span><i class="dot" style="background:var(--green)"></i> Present / essay in</span><span><i class="dot" style="background:var(--red)"></i> Missed — essay due</span><span><i class="dot" style="background:#cbd5e1"></i> Not yet</span></div>`;
   const bind = (root) => root.querySelectorAll('.chc').forEach(b => b.onclick = () => {
-    const o = OUTLINE.find(x => x.seq === Number(b.dataset.seq)), m = M[o.seq];
+    const o = unitBySeq(b.dataset.seq), m = M[o.seq];
     if (m && m.status === 'absent' && editable) return essayModal(student, o, m, onDone);
     if (m?.essay_text) return modal({ title: o.label + ' essay', body: `<div style="white-space:pre-wrap">${esc(m.essay_text)}</div>`, submit: 'Close', onSubmit: () => {} });
     toast(`${o.label}: ${MARK_LABEL[markState(m)]}`); });
@@ -1469,9 +1499,9 @@ PAGES.class = async (id, tab, sub, step) => {
   let teachHead = '', teachStep = null, teachSess = null;
   if (tab === 'teach') {
     teachSess = sessions.find(x => x.id === sub) || todaySess || sessions.find(x => x.date >= today0) || sessions[sessions.length - 1];
-    if (!teachSess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Schedule tab → Generate 15 classes).</div>'; return; }
+    if (!teachSess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Schedule tab → Generate classes).</div>'; return; }
     sub = teachSess.id;
-    const tseqs = OUTLINE.filter(o => o.class_no === teachSess.class_no), testSeqs = tseqs.filter(o => o.has_test).map(o => o.seq);
+    const tseqs = outlineFor(id).filter(o => o.class_no === teachSess.class_no), testSeqs = tseqs.filter(o => o.has_test).map(o => o.seq);
     const [tm, titems] = await Promise.all([
       tseqs.length ? sb.from('chapter_marks').select('student_id,status').eq('session_id', teachSess.id).eq('outline_seq', tseqs[0].seq).then(must) : [],
       testSeqs.length ? sb.from('grade_items').select('*').eq('class_id', id).in('outline_seq', testSeqs).order('sort').then(must) : [] ]);
@@ -1482,25 +1512,31 @@ PAGES.class = async (id, tab, sub, step) => {
     teachStep = ['attendance','lesson','quiz','drives'].includes(step) ? step : !attDone ? 'attendance' : !quizDone ? 'lesson' : 'drives';
     const STEPS = [['attendance','Attendance', attDone], ['lesson','Teach lesson', quizDone], ['quiz', testSeqs.length ? 'Quiz grades' : 'No quiz', quizDone], ['drives','Drives', false]];
     teachHead = (!c.onboarded_at ? `<a class="pill-link mb warn" href="#/class/${id}/dayone">${ic('users')}<span><b>Day one:</b> onboard your students first</span><span class="sp"></span><span class="btn sm p">Start onboarding</span></a>` : '') + `<div class="steps mb">${STEPS.map(([k,l,d],i) => `<a href="#/class/${id}/teach/${teachSess.id}/${k}" class="${k===teachStep?'on':''} ${d?'done':''}"><b>${d?'✓':i+1}</b><span>${l}</span></a>`).join('')}</div>`;
-    const sessCard = `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="tss" style="max-width:420px">${sessions.map(x=>`<option value="${x.id}" ${x.id===teachSess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)}${x.date===today0?' (tonight)':''} · ${esc(classChapters(x.class_no))}</option>`).join('')}</select></div>
-        <div class="tonight mt"><div class="cno big">${teachSess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(teachSess.class_no) || 'No chapters set')}</div><div class="small muted">${fmtD(teachSess.date)} · ${fmtTime(teachSess.start_time)}–${fmtTime(teachSess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>`;
+    const sessCard = `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="tss" style="max-width:420px">${sessions.map(x=>`<option value="${x.id}" ${x.id===teachSess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)}${x.date===today0?' (tonight)':''} · ${esc(classChapters(x.class_no, id))}</option>`).join('')}</select></div>
+        <div class="tonight mt"><div class="cno big">${teachSess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(teachSess.class_no, id) || 'No chapters set')}</div><div class="small muted">${fmtD(teachSess.date)} · ${fmtTime(teachSess.start_time)}–${fmtTime(teachSess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>`;
     const wireSess = () => { const t = ct.querySelector('#tss'); if (t) t.onchange = (e) => location.hash = `#/class/${id}/teach/${e.target.value}`; };
 
     if (teachStep === 'lesson') {
+      const lessonNotes = {}; try { must(await sb.from('unit_notes').select('*').in('unit_seq', tseqs.map(o => o.seq))).forEach(n => lessonNotes[n.unit_seq] = n.body); } catch (e) {}
       const absent = students.filter(x => tm.some(m => m.student_id === x.id && m.status === 'absent'));
       ct.innerHTML = teachHead + sessCard + `<div class="card mb"><div class="hd"><h3>Tonight's lesson</h3></div><div class="bd">
-          ${tseqs.length ? `<div class="lessonlist">${tseqs.map(o => `<div class="li"><div class="b">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}</div><div class="small muted">${o.has_test ? `Quiz at the end · ${o.questions} questions` : 'No quiz for this one'}</div></div>`).join('')}</div>` : '<div class="muted">No chapters are set for this class number.</div>'}
+          ${tseqs.length ? `<div class="lessonlist">${tseqs.map(o => `<div class="li"><div class="b">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}${o.title && !/^Textbook chapter/.test(o.title) ? ` <span class="muted">— ${esc(o.title)}</span>` : ''}</div>
+              ${(o.refs||[]).length ? `<div class="mchips mt">${o.refs.map(r => `<span class="mchip">${esc(r)}</span>`).join('')}</div>` : ''}
+              ${o.reading ? `<div class="small mt">📖 ${esc(o.reading)}</div>` : ''}${lessonNotes[o.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(lessonNotes[o.seq])}</div>` : ''}
+              <div class="small muted">${o.has_test ? `Quiz at the end · ${o.questions} questions` : 'No quiz for this one'}</div></div>`).join('')}</div>
+              ${tseqs.some(o => (o.refs||[]).length) ? `<button type="button" class="btn mt" id="pquiz">${ic('file')}Print a quiz from the question bank</button>` : ''}` : '<div class="muted">No chapters are set for this class number.</div>'}
           ${teachSess.is_motorcycle ? '<div class="alert blue mt">Tonight includes the <b>45-minute motorcycle safety segment</b> (required by the state).</div>' : ''}
           ${teachSess.is_tractor_trailer ? '<div class="alert blue mt">Tonight includes the <b>45-minute tractor-trailer awareness segment</b> (required by the state).</div>' : ''}
           <div class="small mt">${attDone ? `<b>${here.length} of ${students.length}</b> students here.` : '<span class="red">Attendance hasn\'t been taken yet.</span>'}${absent.length ? ` Absent: ${absent.map(x => esc(sname(x))).join(', ')} — they'll owe a make-up essay.` : ''}</div></div>
         <div class="ft row"><span class="sp"></span>${testSeqs.length ? `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/quiz">Lesson done — record quiz grades</a>` : `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Lesson done — schedule drives</a>`}</div></div>`;
+      const pq = ct.querySelector('#pquiz'); if (pq) pq.onclick = () => quizModal(tseqs, `Class ${teachSess.class_no} · ${classChapters(teachSess.class_no, id)}`);
       wireSess(); return;
     }
 
     if (teachStep === 'quiz') {
       let items = titems;
-      const missing = OUTLINE.filter(o => testSeqs.includes(o.seq) && !items.some(i => i.outline_seq === o.seq));
-      if (missing.length && canTeach) { try { items = items.concat(must(await sb.from('grade_items').insert(missing.map(o => ({ class_id:id, name: o.label === 'Final' ? 'Final exam' : o.label + ' test', kind: o.label === 'Final' ? 'final' : 'test', max_points: o.questions || 10, sort: o.seq, outline_seq: o.seq }))).select())).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); } }
+      const missing = tseqs.filter(o => testSeqs.includes(o.seq) && !items.some(i => i.outline_seq === o.seq));
+      if (missing.length && canTeach) { try { items = items.concat(must(await sb.from('grade_items').insert(missing.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }))).select())).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); } }
       const G = {}; qg.forEach(g => G[g.item_id+':'+g.student_id] = g); const P = passPct();
       const st = (x) => tm.find(m => m.student_id === x.id)?.status;
       ct.innerHTML = teachHead + sessCard + (!testSeqs.length ? `<div class="card"><div class="bd">There's no quiz for Class ${teachSess.class_no}. <a href="#/class/${id}/teach/${teachSess.id}/drives">Go to scheduling drives →</a></div></div>` :
@@ -1569,36 +1605,37 @@ PAGES.class = async (id, tab, sub, step) => {
     Object.entries(byWeek).forEach(([w,m]) => m>360 && warn.push(`Week of ${fmtD(w)} has ${hrs(m)} — max 6 hours per week (Sun–Sat).`));
     if (sessions.length && totalSessMin < 1800) warn.push(`Only ${hrs(totalSessMin)} scheduled — NH requires at least 30 classroom hours.`);
     if (sessions.length && !mc) warn.push('No session is marked as the 45-min motorcycle safety segment.'); if (sessions.length && !tt) warn.push('No session is marked as the 45-min tractor-trailer awareness segment.');
-    const missing = [...Array(15)].map((_,i)=>i+1).filter(n => !sessions.some(x => x.class_no === n));
+    const NC = classCount(id) || 15;
+    const missing = [...Array(NC)].map((_,i)=>i+1).filter(n => !sessions.some(x => x.class_no === n));
     const teachers = S.staff.filter(p => p.active && teaches(p));
     ct.innerHTML = `${warn.map(w=>`<div class="alert">${esc(w)}</div>`).join('')}
       ${sessions.length && missing.length ? `<div class="alert small">Not scheduled yet: Class ${missing.join(', ')}</div>`:''}
-      <div class="card"><div class="hd"><h3>Classes 1–15</h3><span class="sp"></span>${isMgr()?`<button class="btn sm ${sessions.length?'':'p'}" id="gen">Generate 15 classes</button><button class="btn sm" id="ads">${ic('plus')}Add one</button>`:''}</div>
-      <div class="bd np tw">${sessions.length?`<table class="t stack"><thead><tr><th>Class</th><th>Chapters</th><th>Date</th><th>Time</th><th>Taught by</th><th></th></tr></thead><tbody>${sessions.map(x=>`<tr><td class="b"><span class="cno">${x.class_no||'—'}</span></td><td>${esc(classChapters(x.class_no)||x.topic||'')} ${x.is_motorcycle?'<span class="badge blue">Motorcycle</span>':''} ${x.is_tractor_trailer?'<span class="badge blue">Tractor-trailer</span>':''}</td><td>${fmtDs(x.date)}</td><td>${fmtTime(x.start_time)}–${fmtTime(x.end_time)}</td><td>${esc(staffName(sessTeacher({ ...x, classes:c })))}${x.taught_by && x.taught_by!==c.instructor_id?' <span class="badge amber">Sub</span>':''}</td><td style="text-align:right"><a class="btn sm" href="#/class/${id}/attendance/${x.id}">Attendance</a> ${isMgr()||canTeach?`<button class="btn sm" data-es="${x.id}">Edit</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">No classes scheduled yet. Tap “Generate 15 classes” to build the whole course from the master outline.</div>'}</div></div>`;
+      <div class="card"><div class="hd"><h3>Classes 1–${NC}</h3><span class="small muted">${esc(verName(verOf(id)))}</span><span class="sp"></span>${isMgr()?`<button class="btn sm ${sessions.length?'':'p'}" id="gen">Generate ${NC} classes</button><button class="btn sm" id="ads">${ic('plus')}Add one</button>`:''}</div>
+      <div class="bd np tw">${sessions.length?`<table class="t stack"><thead><tr><th>Class</th><th>Chapters</th><th>Date</th><th>Time</th><th>Taught by</th><th></th></tr></thead><tbody>${sessions.map(x=>`<tr><td class="b"><span class="cno">${x.class_no||'—'}</span></td><td>${esc(classChapters(x.class_no, id)||x.topic||'')} ${x.is_motorcycle?'<span class="badge blue">Motorcycle</span>':''} ${x.is_tractor_trailer?'<span class="badge blue">Tractor-trailer</span>':''}</td><td>${fmtDs(x.date)}</td><td>${fmtTime(x.start_time)}–${fmtTime(x.end_time)}</td><td>${esc(staffName(sessTeacher({ ...x, classes:c })))}${x.taught_by && x.taught_by!==c.instructor_id?' <span class="badge amber">Sub</span>':''}</td><td style="text-align:right"><a class="btn sm" href="#/class/${id}/attendance/${x.id}">Attendance</a> ${isMgr()||canTeach?`<button class="btn sm" data-es="${x.id}">Edit</button>`:''}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">No classes scheduled yet. Tap “Generate ${NC} classes” to build the whole course from this class’s curriculum.</div>'}</div></div>`;
     const sessForm = (x={}) => modal({ title: x.id?'Edit class session':'Add class session',
-      body:`<div class="fr">${sel('class_no','Class #', [...Array(15)].map((_,i)=>[i+1, `Class ${i+1} · ${classChapters(i+1)}`]), x.class_no||missing[0]||1, isMgr()?'':'disabled')}${sel('taught_by','Taught by (substitute?)', [['','— class instructor —']].concat(teachers.map(p=>[p.id,p.full_name])), x.taught_by||'')}</div>
+      body:`<div class="fr">${sel('class_no','Class #', [...Array(NC)].map((_,i)=>[i+1, `Class ${i+1} · ${classChapters(i+1, id)}`]), x.class_no||missing[0]||1, isMgr()?'':'disabled')}${sel('taught_by','Taught by (substitute?)', [['','— class instructor —']].concat(teachers.map(p=>[p.id,p.full_name])), x.taught_by||'')}</div>
         ${isMgr()?`<div class="fr3">${inp('date','Date', x.date||c.start_date||'', 'date','required')}${inp('start_time','Start', (x.start_time||'18:00').slice(0,5), 'time','required')}${inp('end_time','End', (x.end_time||'20:00').slice(0,5), 'time','required')}</div>
         ${chk('is_motorcycle','Includes 45-min motorcycle safety segment', x.is_motorcycle)}${chk('is_tractor_trailer','Includes 45-min tractor-trailer awareness segment', x.is_tractor_trailer)}`:''}`,
       onSubmit: async (d) => {
         if (!isMgr()) { must(await sb.from('class_sessions').update({ taught_by: d.taught_by||null }).eq('id', x.id)); toast('Saved'); return route(); }
         const n = Number(d.class_no);
-        const row = { class_id:id, class_no:n, session_no:n, topic:`Class ${n} · ${classChapters(n)}`, date:d.date, start_time:d.start_time, end_time:d.end_time, taught_by:d.taught_by||null, is_motorcycle:!!d.is_motorcycle, is_tractor_trailer:!!d.is_tractor_trailer };
+        const row = { class_id:id, class_no:n, session_no:n, topic:`Class ${n} · ${classChapters(n, id)}`, date:d.date, start_time:d.start_time, end_time:d.end_time, taught_by:d.taught_by||null, is_motorcycle:!!d.is_motorcycle, is_tractor_trailer:!!d.is_tractor_trailer };
         if (x.id) must(await sb.from('class_sessions').update(row).eq('id', x.id)); else must(await sb.from('class_sessions').insert(row)); toast('Saved'); route(); } });
     ct.querySelectorAll('[data-es]').forEach(b => b.onclick = () => sessForm(sessions.find(x => x.id === b.dataset.es)));
     if (isMgr()) {
       ct.querySelector('#ads').onclick = () => sessForm();
-      ct.querySelector('#gen').onclick = () => modal({ title:'Generate Classes 1–15', body:`<p class="small muted">Creates any missing classes (1–15) in the master-outline order, on the weekdays you pick, starting from the first date. NH limits: 2 hrs/day, 6 hrs/week.</p>
+      ct.querySelector('#gen').onclick = () => modal({ title:`Generate Classes 1–${NC}`, body:`<p class="small muted">Creates any missing classes (1–${NC}) in this class’s curriculum order, on the weekdays you pick, starting from the first date. NH limits: 2 hrs/day, 6 hrs/week.</p>
         <div class="fr">${inp('from','First class date', c.start_date||'', 'date','required')}<div></div></div>
         <div class="row mb">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>`<label class="chk"><input type="checkbox" name="d${i}" ${[1,3].includes(i)?'checked':''}> ${d}</label>`).join('')}</div>
         <div class="fr">${inp('start_time','Start', '18:00', 'time')}${inp('end_time','End', '20:00', 'time')}</div>
-        <div class="small muted">Will create: Class ${missing.join(', ') || '— (all 15 already exist)'}</div>`,
+        <div class="small muted">Will create: Class ${missing.join(', ') || `— (all ${NC} already exist)`}</div>`,
         submit:'Generate', onSubmit: async (d) => {
           const len = sessMin({ start_time:d.start_time, end_time:d.end_time }); if (len<=0 || len>120) throw new Error('Each class must be 2 hours or less.');
           const days = [0,1,2,3,4,5,6].filter(i => d['d'+i]); if (!days.length) throw new Error('Pick at least one weekday.');
-          if (!missing.length) throw new Error('All 15 classes already exist.');
+          if (!missing.length) throw new Error(`All ${NC} classes already exist.`);
           const taken = new Set(sessions.map(x => x.date)); let cur = d.from, rows = [], i = 0;
           while (i < missing.length && rows.length < 40) { const wd = new Date(cur+'T12:00:00').getDay();
-            if (days.includes(wd) && !taken.has(cur)) { const n = missing[i++]; rows.push({ class_id:id, class_no:n, session_no:n, date:cur, start_time:d.start_time, end_time:d.end_time, topic:`Class ${n} · ${classChapters(n)}` }); }
+            if (days.includes(wd) && !taken.has(cur)) { const n = missing[i++]; rows.push({ class_id:id, class_no:n, session_no:n, date:cur, start_time:d.start_time, end_time:d.end_time, topic:`Class ${n} · ${classChapters(n, id)}` }); }
             cur = addDays(cur,1); }
           must(await sb.from('class_sessions').insert(rows)); toast(`${rows.length} classes created`); route(); } });
     }
@@ -1607,7 +1644,7 @@ PAGES.class = async (id, tab, sub, step) => {
   if (attMode) {
     const sess = sessions.find(x => x.id === sub) || sessions.find(x => x.date === localDate()) || sessions.filter(x => x.date <= localDate()).pop() || sessions[0];
     const view = sub === 'grid' && tab !== 'teach' ? 'grid' : 'tonight';
-    const seqs = OUTLINE.filter(o => o.class_no === sess?.class_no);
+    const OL = outlineFor(id); const seqs = OL.filter(o => o.class_no === sess?.class_no);
     const ids = students.map(x => x.id);
     let marks = ids.length ? must(await sb.from('chapter_marks').select('*').in('student_id', ids)) : [];
     // make-up visitors: students from other classes marked on this session
@@ -1621,29 +1658,33 @@ PAGES.class = async (id, tab, sub, step) => {
     const roster = students.concat(visitors);
     const checksCell = (st) => `<div class="mini">${STU_CHECKS.slice(0,3).map(([k,l]) => `<span class="${checkVal(st,k)?'on':''}" title="${l}">${l.split(' ')[0]}</span>`).join('')}${isMgr()?payBadge(st.id):''}</div>`;
     const head = tab === 'teach' ? teachHead : `<div class="row mb"><div class="seg"><a class="${view==='tonight'?'on':''}" href="#/class/${id}/attendance/${sess?.id||''}">Tonight</a><a class="${view==='grid'?'on':''}" href="#/class/${id}/attendance/grid">Whole course</a></div><span class="sp"></span></div>`;
-    if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Sessions tab → Generate 15 classes).</div>'; return; }
+    if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Schedule tab → Generate classes).</div>'; return; }
 
     if (view === 'grid') {
       ct.innerHTML = head + `<div class="card"><div class="hd"><h3>Attendance — all chapters</h3><span class="small muted">Red = missed (essay due) · Green = present / essay in · tap a red box to record the essay</span></div>
-        <div class="bd np tw"><table class="t agrid"><thead><tr><th>Student</th>${OUTLINE.map(o=>`<th title="Class ${o.class_no}"><small>${o.class_no}</small>${esc(o.label.replace('Ch ','').replace('Signs','Sg').replace('Review','Rv').replace('Final','Fn'))}</th>`).join('')}<th>Essays due</th></tr></thead><tbody>${students.map(st => { let due = 0;
-          return `<tr><td class="b"><a href="#/student/${st.id}">${esc(sname(st))}</a> ${sixTag(st)}${townTag(st.city)}</td>${OUTLINE.map(o => { const m = M[st.id+':'+o.seq], k = markState(m); if (k==='absent') due++;
+        <div class="bd np tw"><table class="t agrid"><thead><tr><th>Student</th>${OL.map(o=>`<th title="Class ${o.class_no} · ${esc(o.label)}"><small>${o.class_no}</small>${esc(o.label.length > 6 ? o.label.replace('Ch ','').replace('Signs','Sg').replace('Review','Rv').replace('Final','Fn').slice(0,6) : o.label.replace('Ch ',''))}</th>`).join('')}<th>Essays due</th></tr></thead><tbody>${students.map(st => { let due = 0;
+          return `<tr><td class="b"><a href="#/student/${st.id}">${esc(sname(st))}</a> ${sixTag(st)}${townTag(st.city)}</td>${OL.map(o => { const m = M[st.id+':'+o.seq], k = markState(m); if (k==='absent') due++;
             return `<td><button class="ac ${k}" data-s="${st.id}" data-seq="${o.seq}" title="${esc(o.label)}: ${MARK_LABEL[k]}">${k==='absent'?'✕':k===''?'':'✓'}</button></td>`; }).join('')}<td>${due?`<span class="badge red">${due}</span>`:'<span class="badge green">0</span>'}</td></tr>`; }).join('')}</tbody></table></div></div>`;
-      ct.querySelectorAll('.ac').forEach(b => b.onclick = () => { const st = students.find(x => x.id === b.dataset.s), o = OUTLINE.find(x => x.seq === Number(b.dataset.seq)), m = M[st.id+':'+o.seq];
+      ct.querySelectorAll('.ac').forEach(b => b.onclick = () => { const st = students.find(x => x.id === b.dataset.s), o = unitBySeq(b.dataset.seq), m = M[st.id+':'+o.seq];
         if (m?.status === 'absent' && canMark) essayModal(st, o, m, () => route()); else toast(`${sname(st)} · ${o.label}: ${MARK_LABEL[markState(m)]}`); });
       return;
     }
 
-    ct.innerHTML = head + `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="ss" style="max-width:420px;font-size:1.05em">${sessions.map(x=>`<option value="${x.id}" ${x.id===sess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)} · ${esc(classChapters(x.class_no))}</option>`).join('')}</select><span class="sp"></span>
+    ct.innerHTML = head + `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="ss" style="max-width:420px;font-size:1.05em">${sessions.map(x=>`<option value="${x.id}" ${x.id===sess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)} · ${esc(classChapters(x.class_no, id))}</option>`).join('')}</select><span class="sp"></span>
         ${canMark?`<label class="small">Taught by <select class="i" id="tb" style="width:auto;display:inline-block">${[['', staffName(c.instructor_id)+' (class instructor)']].concat(S.staff.filter(p=>p.active&&teaches(p)&&p.id!==c.instructor_id).map(p=>[p.id,p.full_name])).map(([v,l])=>`<option value="${v}" ${(sess.taught_by||'')===v?'selected':''}>${esc(l)}</option>`).join('')}</select></label>`:''}</div>
         <div class="team mt"><span class="small muted">Teaching team</span>${[c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(x => `<span class="tchip">${esc(staffName(x))}${x === c.instructor_id ? ' <i>lead</i>' : ''}</span>`).join('')}${canMark ? `<button type="button" class="btn sm g" id="addt">${ic('plus')}Add instructor</button>` : ''}</div>
-        <div class="tonight mt"><div class="cno big">${sess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(sess.class_no) || 'No chapters set')}</div><div class="small muted">${fmtD(sess.date)} · ${fmtTime(sess.start_time)}–${fmtTime(sess.end_time)} · ${esc(c.locations?.name||'')}</div></div></div></div></div>
+        <div class="tonight mt"><div class="cno big">${sess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(sess.class_no, id) || 'No chapters set')}</div><div class="small muted">${fmtD(sess.date)} · ${fmtTime(sess.start_time)}–${fmtTime(sess.end_time)} · ${esc(c.locations?.name||'')}</div>
+          ${seqs.some(o => o.reading) ? `<div class="small mt">📖 ${esc(seqs.map(o => o.reading).filter(Boolean).join(' · '))}</div>` : ''}
+          ${seqs.some(o => (o.refs||[]).length) ? `<div class="mchips mt">${seqs.flatMap(o => o.refs).map(r => `<span class="mchip">${esc(r)}</span>`).join('')}</div>` : ''}</div>
+          <span class="sp"></span>${seqs.length ? `<button type="button" class="btn" id="quiz">${ic('file')}Quiz</button>` : ''}</div></div></div>
       ${seqs.length ? `<div class="card"><div class="hd"><h3>Who's here?</h3><span class="sp"></span>${canMark?`<button class="btn" id="allp">Everyone's here</button>`:''}</div>
-      <div class="bd np">${roster.map(st => { const m = M[st.id+':'+seqs[0].seq]; const k = m ? m.status : '';
+      <div class="bd np">${roster.map(st => { const u0 = (st.class_id !== id ? unitsForStudentClass(st, sess.class_no) : seqs)[0]; const m = u0 && M[st.id+':'+u0.seq]; const k = m ? m.status : '';
         const vis = st.class_id !== id;
         return `<div class="arow" data-st="${st.id}"><div class="nm"><a class="b" href="#/student/${st.id}">${esc(sname(st))}</a> ${sixTag(st)} ${vis?'<span class="badge amber">Make-up</span>':''}${townTag(st.city)}${!vis&&sess.class_no===1?checksCell(st):''}</div>
           <div class="pa"><button type="button" class="big pbtn ${k==='present'?'on':''}" data-v="present" ${canMark?'':'disabled'}>✓ Here</button><button type="button" class="big abtn ${k==='absent'?'on':''}" data-v="absent" ${canMark?'':'disabled'}>✕ Absent</button></div></div>`; }).join('') || '<div class="empty">No students.</div>'}
       </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Sessions tab.</div>'}
       ${sess.class_no===1 ? `<div class="note mt"><div><b>First night:</b> collect each student's documents — tap <b>Collect documents</b>, pick the student, and snap a photo of each one.</div><a class="btn p" href="#/documents/students/${id}">${ic('camera')} Collect documents</a></div>`:''}`;
+    const qz = ct.querySelector('#quiz'); if (qz) qz.onclick = () => quizModal(seqs, `Class ${sess.class_no} · ${classChapters(sess.class_no, id)}`);
     ct.querySelector('#ss').onchange = (e) => location.hash = `#/class/${id}/${tab === 'teach' ? 'teach' : 'attendance'}/${e.target.value}`;
     const tb = ct.querySelector('#tb'); if (tb) tb.onchange = async () => { try { must(await sb.from('class_sessions').update({ taught_by: tb.value || null }).eq('id', sess.id));
       const joins = tb.value && tb.value !== c.instructor_id && !(c.instructor_ids||[]).includes(tb.value);
@@ -1655,27 +1696,32 @@ PAGES.class = async (id, tab, sub, step) => {
         onSubmit: async (d) => { must(await sb.rpc('join_class', { p_class: id, p_instructor: d.who })); toast(`${staffName(d.who)} added to ${c.code}`); route(); } }); };
     ct.querySelectorAll('.arow').forEach(r => r.querySelectorAll('.pa button').forEach(b => b.onclick = () => { r.querySelectorAll('.pa button').forEach(x => x.classList.remove('on')); b.classList.add('on'); }));
     const allp = ct.querySelector('#allp'); if (allp) allp.onclick = () => ct.querySelectorAll('.arow .pbtn').forEach(b => b.click());
-    const amk = ct.querySelector('#amk'); if (amk) amk.onclick = () => modal({ title:'Add make-up student', body:`<p class="small muted">A student from another class sitting in on Class ${sess.class_no} to make up ${esc(classChapters(sess.class_no))}.</p><input class="i" id="mq" data-nd placeholder="Type a name…"><div id="mr" class="mt"></div>`, submit:'Close',
+    const amk = ct.querySelector('#amk'); if (amk) amk.onclick = () => modal({ title:'Add make-up student', body:`<p class="small muted">A student from another class sitting in on Class ${sess.class_no} to make up ${esc(classChapters(sess.class_no, id))}.</p><input class="i" id="mq" data-nd placeholder="Type a name…"><div id="mr" class="mt"></div>`, submit:'Close',
       onOpen: (f) => { const q = f.querySelector('#mq'); q.oninput = async () => { if (q.value.trim().length < 2) return;
-        const r = must(await sb.from('students').select('id,first_name,last_name,city,class_id,classes(code)').or(`first_name.ilike.%${q.value.trim()}%,last_name.ilike.%${q.value.trim()}%`).neq('class_id', id).limit(8));
+        const r = must(await sb.from('students').select('id,first_name,last_name,city,class_id,classes(code,curriculum_version_id)').or(`first_name.ilike.%${q.value.trim()}%,last_name.ilike.%${q.value.trim()}%`).neq('class_id', id).limit(8));
         f.querySelector('#mr').innerHTML = r.map(x => `<button type="button" class="btn sm mb" data-add="${x.id}">${esc(sname(x))} · ${esc(x.classes?.code||'')}</button> `).join('') || '<div class="small muted">No match.</div>';
         f.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => { try {
-          must(await sb.from('chapter_marks').upsert(seqs.map(o => ({ student_id:b.dataset.add, outline_seq:o.seq, status:'present', made_up:true, session_id:sess.id, essay_received:false, updated_by:S.profile.id, updated_at:new Date().toISOString() })), { onConflict:'student_id,outline_seq' }));
+          const who = r.find(x => x.id === b.dataset.add); if (who?.classes) CLASS_VER[who.class_id] = who.classes.curriculum_version_id;
+          const theirs = unitsForStudentClass(who, sess.class_no);
+          if (!theirs.length) throw new Error(`${sname(who)}'s curriculum has no Class ${sess.class_no}.`);
+          if (verOf(who.class_id) !== verOf(id) && !confirm(`${sname(who)} follows a different curriculum (${verName(verOf(who.class_id))}). Their Class ${sess.class_no} covers ${theirs.map(o => o.label).join(' & ')}, but tonight is ${classChapters(sess.class_no, id)}. Record the make-up anyway?`)) return;
+          must(await sb.from('chapter_marks').upsert(theirs.map(o => ({ student_id:b.dataset.add, outline_seq:o.seq, status:'present', made_up:true, session_id:sess.id, essay_received:false, updated_by:S.profile.id, updated_at:new Date().toISOString() })), { onConflict:'student_id,outline_seq' }));
           toast('Make-up recorded'); document.getElementById('modal-root').innerHTML=''; route(); } catch(e) { toast(friendly(e), true); } }); }; },
       onSubmit: () => {} });
     const sva = ct.querySelector('#sva'); if (sva) sva.onclick = async () => {
       const rows = []; ct.querySelectorAll('.arow').forEach(r => { const on = r.querySelector('.pa button.on'); if (!on) return;
-        seqs.forEach(o => { const old = M[r.dataset.st+':'+o.seq] || {}; rows.push({ student_id:r.dataset.st, outline_seq:o.seq, status:on.dataset.v, session_id:sess.id, made_up: on.dataset.v==='present' ? !!(old.made_up) : false, essay_received: on.dataset.v==='absent' ? !!old.essay_received : false, updated_by:S.profile.id, updated_at:new Date().toISOString() }); }); });
+        const stu = roster.find(x => x.id === r.dataset.st); const mine = stu && stu.class_id !== id ? unitsForStudentClass(stu, sess.class_no) : seqs;
+        mine.forEach(o => { const old = M[r.dataset.st+':'+o.seq] || {}; rows.push({ student_id:r.dataset.st, outline_seq:o.seq, status:on.dataset.v, session_id:sess.id, made_up: on.dataset.v==='present' ? !!(old.made_up) : false, essay_received: on.dataset.v==='absent' ? !!old.essay_received : false, updated_by:S.profile.id, updated_at:new Date().toISOString() }); }); });
       if (!rows.length) return toast('Tap Here or Absent for each student first', true);
-      try { must(await sb.from('chapter_marks').upsert(rows, { onConflict:'student_id,outline_seq' })); toast(`Attendance saved (${rows.length/seqs.length} students)`); if (tab === 'teach') location.hash = `#/class/${id}/teach/${sess.id}/lesson`; else route(); } catch (e) { toast(friendly(e), true); } };
+      try { must(await sb.from('chapter_marks').upsert(rows, { onConflict:'student_id,outline_seq' })); toast(`Attendance saved (${ct.querySelectorAll('.arow .pa button.on').length} students)`); if (tab === 'teach') location.hash = `#/class/${id}/teach/${sess.id}/lesson`; else route(); } catch (e) { toast(friendly(e), true); } };
   }
 
   if (tab === 'gradebook') {
     let items = must(await sb.from('grade_items').select('*').eq('class_id', id).order('sort').order('created_at'));
-    const tests = OUTLINE.filter(o => o.has_test);
+    const tests = outlineFor(id).filter(o => o.has_test);
     const missingItems = tests.filter(o => !items.some(i => i.outline_seq === o.seq));
     if (missingItems.length && canTeach) {
-      try { const ins = must(await sb.from('grade_items').insert(missingItems.map(o => ({ class_id:id, name: o.label === 'Final' ? 'Final exam' : o.label + ' test', kind: o.label === 'Final' ? 'final' : 'test', max_points: o.questions || 10, sort: o.seq, outline_seq: o.seq }))).select());
+      try { const ins = must(await sb.from('grade_items').insert(missingItems.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }))).select());
         items = items.concat(ins).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); }
     }
     const grades = items.length ? must(await sb.from('grades').select('*').in('item_id', items.map(i=>i.id))) : [];
@@ -2323,7 +2369,7 @@ PAGES.settings = async () => {
     <div class="card mt"><div class="hd"><h3>Drive log lists</h3><span class="small muted">One item per line — these fill the drop-downs instructors use after a drive</span></div><div class="bd"><form id="lf"><div class="grid g2">
       ${[['lesson_topics','Topics covered'],['areas_need_work','Areas that need work'],['instructor_ratings','Ratings'],['misc_activities','Misc. activities']].map(([k,l]) => txt(k, l, LIST(k).join('\n'), 'rows="7"')).join('')}</div>
       ${isAdmin()?'<button class="btn p">Save lists</button>':''}</form></div></div>
-    <div class="card mt"><div class="hd"><h3>Course outline — Classes 1–15</h3><span class="small muted">Order is fixed; Admin can change question counts</span></div><div class="bd np tw" id="ol"></div></div>
+    <div class="card mt"><div class="hd"><h3>Curriculum</h3><span class="small muted">Classes, chapters, tests and NH Driver's Manual coverage</span><span class="sp"></span><a class="btn sm" href="#/questions">Question bank</a><a class="btn sm p" href="#/curriculum">${ic('book')}Open curriculum builder</a></div><div class="bd small">Build and edit course curricula. Every curriculum must cover the whole NH Driver's Manual before it can be published, and a published version is locked so class records never change.</div></div>
     ${isAdmin() ? `<div class="card mt"><div class="hd"><h3>Records (kept 5 years)</h3></div><div class="bd small">
       <p>NH rule Saf-C 3114.05 requires every driver-education record to be kept for at least <b>5 years</b>. The app enforces this: student records, attendance, grades, drive logs, documents, green cards and payments can't be deleted until they're 5 years old — only archived. Lost or destroyed records must be reported to the DMV right away (Saf-C 3114.03).</p>
       <p>For an extra off-site copy, download the records file once a month and keep it somewhere safe.</p>
@@ -2352,9 +2398,6 @@ PAGES.settings = async () => {
     const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type:'text/csv' })); a.download = `${slug(SN())}-student-records-${localDate()}.csv`; a.click();
   } catch (e) { toast(friendly(e), true); } exp.disabled = false; };
-  await loadOutline();
-  pg.querySelector('#ol').innerHTML = `<table class="t">${OUTLINE.map(o => `<tr><td><span class="cno">${o.class_no}</span></td><td class="b">${esc(o.label)}</td><td>${o.has_test ? `<input class="i" style="width:90px" type="number" min="1" data-q="${o.seq}" value="${o.questions||10}" ${isAdmin()?'':'disabled'}> questions` : '<span class="muted small">No test</span>'}</td></tr>`).join('')}</table>`;
-  pg.querySelectorAll('[data-q]').forEach(i => i.onchange = async () => { try { must(await sb.from('course_outline').update({ questions: Number(i.value) }).eq('seq', Number(i.dataset.q))); OUTLINE = []; toast('Saved — new gradebooks use this count'); } catch(x) { toast(friendly(x), true); } });
   pg.querySelector('#lf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     try { for (const [k,v] of Object.entries(d)) { const arr = v.split('\n').map(x => x.trim()).filter(Boolean); must(await sb.from('settings').upsert({ key:k, value: arr, updated_at:new Date().toISOString() })); S.settings[k] = arr; } toast('Lists saved'); } catch(x) { toast(friendly(x), true); } };
   pg.querySelector('#sf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
@@ -2362,6 +2405,252 @@ PAGES.settings = async () => {
   pg.querySelector('#sl').onclick = async () => { try { for (const l of S.locations) { const name = pg.querySelector(`[data-loc="${l.id}"]`).value, code = pg.querySelector(`[data-code="${l.id}"]`).value; must(await sb.from('locations').update({ name, code }).eq('id', l.id)); }
     S.locations = must(await sb.from('locations').select('*').order('name')); toast('Classrooms saved'); } catch(x) { toast(friendly(x), true); } };
 };
+
+/* ================= CURRICULUM BUILDER + QUESTION BANK ================= */
+// Manual = NH Driver's Manual (DSMV 360, Rev. 11/25). Leaves = subsections, plus sections with none (Sec 12).
+let MANUAL = [];
+async function loadManual() { if (!MANUAL.length) MANUAL = must(await sb.from('manual_sections').select('*').order('sort')); return MANUAL; }
+const manLeaves = () => MANUAL.filter(m => !MANUAL.some(c => c.parent_id === m.id));
+const manTop = () => MANUAL.filter(m => !m.parent_id);
+const manKids = (id) => MANUAL.filter(m => m.parent_id === id);
+const secTitle = (id) => { const m = MANUAL.find(x => x.id === id); return m ? (m.parent_id ? `${m.id} ${m.title}` : `Sec ${m.id} · ${m.title} (all)`) : id; };
+const refCovers = (ref, leaf) => ref === leaf.id || ref === leaf.parent_id;
+const coverageOf = (units) => manLeaves().map(l => ({ ...l, classes: [...new Set(units.filter(u => (u.refs||[]).some(r => refCovers(r, l))).map(u => u.class_no))].sort((a,b) => a-b) }));
+// a question belongs to a unit when the unit covers its section (Sec 12 "Test Your Knowledge" = the whole bank)
+const qMatches = (u, q) => (u.refs||[]).some(r => r === '12' || r === q.section_id || r === String(q.section_id).split('.')[0]);
+const VER_BADGE = { draft:['amber','Draft — not used yet'], published:['green','Published'], retired:['','Retired'], legacy:['','Original outline'] };
+const curTabs = (k) => `<div class="tabs"><a class="${k==='c'?'on':''}" href="#/curriculum">Curricula</a><a class="${k==='q'?'on':''}" href="#/questions">Question bank</a></div>`;
+
+PAGES.curriculum = async (cid, vid) => {
+  const pg = shell('Curriculum');
+  await Promise.all([loadOutline(true), loadManual()]);
+  const curricula = must(await sb.from('curricula').select('*').order('name'));
+  const hasPub = (c) => VERSIONS.some(v => v.curriculum_id === c.id && v.status === 'published');
+  const cur = curricula.find(c => c.id === cid) || curricula.find(c => c.is_default && hasPub(c)) || curricula.find(hasPub) || curricula[0];
+  if (!cur) { pg.innerHTML = curTabs('c') + '<div class="empty">No curricula yet.</div>'; return; }
+  const vers = VERSIONS.filter(v => v.curriculum_id === cur.id).sort((a,b) => b.version_no - a.version_no);
+  const draft = vers.find(v => v.status === 'draft');
+  const ver = vers.find(v => v.id === vid) || (isMgr() && draft) || vers.find(v => v.status === 'published') || vers[0];
+  const editable = isMgr() && ver?.status === 'draft';
+  const usedBy = Object.values(CLASS_VER).filter(x => x === ver?.id).length;
+  const defaultCur = curricula.find(c => c.is_default && hasPub(c));
+  let units = UNITS.filter(u => u.version_id === ver?.id).map(u => ({ ...u, refs: [...u.refs] })).sort((a,b) => a.sort - b.sort || a.seq - b.seq);
+  let notes = {};
+  if (isStaff() && units.length) { try { must(await sb.from('unit_notes').select('*').in('unit_seq', units.map(u => u.seq))).forEach(n => notes[n.unit_seq] = n.body || ''); } catch (e) {} }
+  const go = (c, v) => location.hash = `#/curriculum/${c}${v ? '/' + v : ''}`;
+  const [bc, bl] = VER_BADGE[ver?.status] || ['',''];
+
+  pg.innerHTML = curTabs('c') + `
+    <div class="card mb"><div class="bd">
+      <div class="row cur-top">
+        <label class="f" style="margin:0;min-width:220px"><span>Curriculum</span><select class="i" id="cpick">${curricula.map(c => `<option value="${c.id}" ${c.id===cur.id?'selected':''}>${esc(c.name)}${c.is_default && hasPub(c)?' ★':''}</option>`).join('')}</select></label>
+        <label class="f" style="margin:0;min-width:200px"><span>Version</span><select class="i" id="vpick">${vers.map(v => `<option value="${v.id}" ${v.id===ver?.id?'selected':''}>Version ${v.version_no} · ${esc((VER_BADGE[v.status]||['',''])[1].split(' —')[0])}</option>`).join('')}</select></label>
+        <span class="sp"></span>
+        ${isMgr() ? `<button class="btn" id="ncur">${ic('plus')}New curriculum</button>` : ''}
+        ${isMgr() && !draft && vers.length ? `<button class="btn" id="nver">${ic('pen')}New version</button>` : ''}
+        ${isMgr() && ver?.status === 'published' && !(cur.is_default) ? `<button class="btn" id="mkdef">Use for new classes</button>` : ''}
+        ${editable ? `<button class="btn d" id="delv">Delete draft</button>` : ''}
+      </div>
+      <div class="row small mt"><span class="badge ${bc}">${esc(bl)}</span>
+        ${cur.is_default && hasPub(cur) ? '<span class="badge blue">★ New classes use this curriculum</span>' : ''}
+        <span class="muted">${usedBy} class${usedBy===1?'':'es'} use this version</span>
+        ${ver?.published_at ? `<span class="muted">· published ${fmtD(ver.published_at)}${ver.published_by ? ' by ' + esc(staffName(ver.published_by)) : ''}</span>` : ''}</div>
+      ${cur.description ? `<div class="small muted mt">${esc(cur.description)}</div>` : ''}
+      ${ver?.notes ? `<div class="small mt">${esc(ver.notes)}</div>` : ''}
+      ${!editable && isMgr() && ver && ver.status !== 'draft' ? `<div class="alert blue small mt"><span>This version is locked so class records never change. ${draft ? `Edit the <a href="#/curriculum/${cur.id}/${draft.id}">draft (version ${draft.version_no})</a> instead.` : 'Click <b>New version</b> to make a copy you can edit.'}</span></div>` : ''}
+      ${!defaultCur && isMgr() ? '<div class="alert small mt"><span>No curriculum is set for new classes yet, so new classes use the original textbook outline. Open a published curriculum and click <b>Use for new classes</b>.</span></div>' : ''}
+    </div></div>
+    <div class="cur-grid"><div id="ed"></div><aside id="cov"></aside></div>`;
+
+  pg.querySelector('#cpick').onchange = (e) => go(e.target.value);
+  pg.querySelector('#vpick').onchange = (e) => go(cur.id, e.target.value);
+  const ncur = pg.querySelector('#ncur'); if (ncur) ncur.onclick = () => newCurriculum(curricula);
+  const nver = pg.querySelector('#nver'); if (nver) nver.onclick = async () => { try { const id = must(await sb.rpc('new_curriculum_version', { cid: cur.id })); toast('Draft created — edit it, then publish'); go(cur.id, id); } catch (e) { toast(friendly(e), true); } };
+  const mkdef = pg.querySelector('#mkdef'); if (mkdef) mkdef.onclick = () => modal({ title:'Use for new classes?', body:`<p>New classes will follow <b>${esc(cur.name)}</b> (latest published version). Classes that already exist keep the curriculum they started with.</p>`, submit:'Use for new classes',
+    onSubmit: async () => { must(await sb.from('curricula').update({ is_default:false }).eq('is_default', true)); must(await sb.from('curricula').update({ is_default:true }).eq('id', cur.id)); toast('New classes will use ' + cur.name); route(); } });
+  const delv = pg.querySelector('#delv'); if (delv) delv.onclick = () => modal({ title:'Delete this draft?', danger:true, submit:'Delete draft', body:`<p>Version ${ver.version_no} of ${esc(cur.name)} has never been published, so no class uses it. Delete it?</p>`,
+    onSubmit: async () => { must(await sb.from('curriculum_versions').delete().eq('id', ver.id)); const left = vers.filter(v => v.id !== ver.id);
+      if (!left.length) must(await sb.from('curricula').delete().eq('id', cur.id)); toast('Draft deleted'); go(left.length ? cur.id : ''); } });
+
+  const ed = pg.querySelector('#ed'), cov = pg.querySelector('#cov');
+  const nos = () => [...new Set(units.map(u => u.class_no))].sort((a,b) => a-b);
+  const chips = (u) => (u.refs||[]).length ? u.refs.slice().sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)).map(r => `<span class="mchip">${esc(secTitle(r))}</span>`).join('') : '<span class="small muted">No manual sections tagged yet</span>';
+
+  function drawCov() {
+    const c = coverageOf(units), done = c.filter(x => x.classes.length).length, miss = c.filter(x => !x.classes.length);
+    cov.innerHTML = `<div class="card cov"><div class="hd"><h3>Manual coverage</h3><span class="sp"></span><span class="badge ${miss.length?'red':'green'}">${done} / ${c.length}</span></div>
+      <div class="bd np covlist">${manTop().map(t => { const ls = c.filter(x => x.section_no === t.section_no); const ok = ls.every(x => x.classes.length);
+        return `<details class="covsec" ${ok?'':'open'}><summary><i class="dot" style="background:${ok?'var(--green)':'var(--red)'}"></i><b>Sec ${t.id}</b> ${esc(t.title)} <span class="small muted">${ls.filter(x=>x.classes.length).length}/${ls.length}</span></summary>
+          ${ls.map(l => `<div class="covl ${l.classes.length?'ok':'no'}"><span>${l.parent_id ? esc(l.id) + ' ' : ''}${esc(l.title)}</span><b>${l.classes.length ? 'Class ' + l.classes.join(', ') : 'Not covered'}</b></div>`).join('')}</details>`; }).join('')}</div>
+      <div class="ft">${miss.length ? `<div class="alert red small"><span><b>${miss.length} part${miss.length>1?'s':''} of the manual not covered:</b> ${miss.slice(0,8).map(m => esc(m.id + ' ' + m.title)).join(', ')}${miss.length>8?` and ${miss.length-8} more`:''}.</span></div>` : '<div class="alert blue small"><span>Every section of the NH Driver\'s Manual is covered.</span></div>'}
+        ${editable ? `<button class="btn p big" id="pub" style="width:100%" ${miss.length?'disabled':''}>${miss.length ? 'Cover the whole manual to publish' : 'Publish this version'}</button>` : ''}</div></div>`;
+    const pub = cov.querySelector('#pub'); if (pub && !miss.length) pub.onclick = () => modal({ title:`Publish version ${ver.version_no}?`, submit:'Publish',
+      body:`<p>Publishing locks this version so the records of every class that uses it never change. To change it later you'll make a new version.</p>${vers.some(v => v.status==='published') ? '<p class="small muted">The current published version will be retired. Classes already using it keep it.</p>' : ''}`,
+      onSubmit: async () => { must(await sb.rpc('publish_curriculum_version', { vid: ver.id })); toast('Published'); route(); } });
+  }
+
+  function draw() {
+    const list = nos();
+    ed.innerHTML = `<div class="card"><div class="hd"><h3>${list.length} class${list.length===1?'':'es'}</h3><span class="small muted">${editable ? 'Drag a class (or use ↑ ↓) to reorder — numbers update automatically' : 'View only'}</span><span class="sp"></span>${editable ? `<button class="btn sm p" id="addc">${ic('plus')}Add class</button>` : ''}</div>
+      <div class="bd np">${list.length ? list.map((n, i) => { const us = units.filter(u => u.class_no === n);
+        return `<div class="cblk" data-n="${n}" ${editable?'draggable="true"':''}>
+          <div class="cbh">${editable?'<span class="grip" title="Drag to reorder">⋮⋮</span>':''}<span class="cno">${n}</span><b>Class ${n}</b><span class="small muted">${esc(us.map(u => u.label).join(' & '))}</span><span class="sp"></span>
+            ${editable ? `<button class="btn sm g" data-up="${n}" ${i===0?'disabled':''} title="Move up">↑</button><button class="btn sm g" data-dn="${n}" ${i===list.length-1?'disabled':''} title="Move down">↓</button><button class="btn sm" data-addu="${n}">${ic('plus')}Topic</button><button class="btn sm d" data-delc="${n}">Delete</button>` : ''}</div>
+          ${us.map(u => editable ? `<div class="unit" data-seq="${u.seq}">
+              <div class="fr"><label class="f"><span>Topic (short — used on attendance &amp; tests)</span><input class="i" data-f="label" value="${esc(u.label)}" maxlength="40"></label><label class="f"><span>Title</span><input class="i" data-f="title" value="${esc(u.title||'')}"></label></div>
+              <div class="f"><span>NH Driver's Manual sections</span><div class="mchips">${chips(u)}<button type="button" class="btn sm" data-pick="${u.seq}">${ic('book')}Pick sections…</button></div></div>
+              <div class="row"><label class="chk"><input type="checkbox" data-f="has_test" ${u.has_test?'checked':''}> Test</label><label class="small row" style="gap:6px"><input class="i" type="number" min="0" data-f="questions" value="${u.questions||0}" style="width:80px"> questions</label><label class="chk"><input type="checkbox" data-f="is_final" ${u.is_final?'checked':''}> Final exam</label><span class="sp"></span>${us.length>1?`<button type="button" class="btn sm g d" data-delu="${u.seq}">Remove topic</button>`:''}</div>
+              <div class="fr"><label class="f"><span>Reading assignment (students see this)</span><textarea class="i" data-f="reading" rows="2" placeholder="e.g. Manual pages 14–16">${esc(u.reading||'')}</textarea></label><label class="f"><span>Teacher notes (staff only)</span><textarea class="i" data-note="${u.seq}" rows="2">${esc(notes[u.seq]||'')}</textarea></label></div>
+            </div>` : `<div class="unit ro"><div class="b">${esc(u.label)}${u.title?` <span class="muted">— ${esc(u.title)}</span>`:''}</div><div class="mchips">${chips(u)}</div>
+              <div class="small muted">${u.has_test ? `${u.is_final?'Final exam':'Test'} · ${u.questions} questions` : 'No test'}${u.reading?` · 📖 ${esc(u.reading)}`:''}</div>${isStaff() && notes[u.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(notes[u.seq])}</div>` : ''}</div>`).join('')}
+        </div>`; }).join('') : '<div class="empty">No classes yet. Tap “Add class”.</div>'}</div></div>`;
+    if (editable) bindEditor();
+    drawCov();
+  }
+
+  const upd = async (seq, row) => { try { must(await sb.from('curriculum_units').update(row).eq('seq', seq)); Object.assign(units.find(u => u.seq === seq), row); } catch (e) { toast(friendly(e), true); } };
+  // renumber classes 1..N in the given order and topics' sort 1..M
+  async function renumber(order) {
+    order = order || nos(); const map = Object.fromEntries(order.map((n, i) => [n, i+1]));
+    const sorted = units.slice().sort((a,b) => map[a.class_no] - map[b.class_no] || a.sort - b.sort || a.seq - b.seq);
+    const changes = []; sorted.forEach((u, i) => { const row = { class_no: map[u.class_no], sort: i+1 }; if (row.class_no !== u.class_no || row.sort !== u.sort) { changes.push([u.seq, row]); Object.assign(u, row); } });
+    units = sorted;
+    try { await Promise.all(changes.map(([seq, row]) => sb.from('curriculum_units').update(row).eq('seq', seq).then(must))); } catch (e) { toast(friendly(e), true); }
+    draw();
+  }
+  async function addUnit(classNo, label) {
+    try { const r = must(await sb.from('curriculum_units').insert({ version_id: ver.id, class_no: classNo, sort: 10000 + units.length, label, has_test: true, questions: 10 }).select().single());
+      units.push({ ...r, refs: [] }); await renumber(); } catch (e) { toast(friendly(e), true); }
+  }
+  function bindEditor() {
+    ed.querySelector('#addc').onclick = () => addUnit((Math.max(0, ...nos())) + 1, 'New class');
+    ed.querySelectorAll('[data-addu]').forEach(b => b.onclick = () => addUnit(Number(b.dataset.addu), 'New topic'));
+    ed.querySelectorAll('[data-delu]').forEach(b => b.onclick = async () => { const seq = Number(b.dataset.delu);
+      try { must(await sb.from('curriculum_units').delete().eq('seq', seq)); units = units.filter(u => u.seq !== seq); await renumber(); } catch (e) { toast(friendly(e), true); } });
+    ed.querySelectorAll('[data-delc]').forEach(b => b.onclick = () => { const n = Number(b.dataset.delc);
+      modal({ title:`Delete Class ${n}?`, danger:true, submit:'Delete', body:`<p>Removes Class ${n} and its topics from this draft. Later classes move up one number.</p>`,
+        onSubmit: async () => { const gone = units.filter(u => u.class_no === n).map(u => u.seq); must(await sb.from('curriculum_units').delete().in('seq', gone)); units = units.filter(u => !gone.includes(u.seq)); await renumber(); } }); });
+    const move = (n, d) => { const o = nos(); const i = o.indexOf(n); [o[i], o[i+d]] = [o[i+d], o[i]]; renumber(o); };
+    ed.querySelectorAll('[data-up]').forEach(b => b.onclick = () => move(Number(b.dataset.up), -1));
+    ed.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => move(Number(b.dataset.dn), 1));
+    // drag & drop whole classes (desktop); ↑ ↓ buttons work everywhere
+    let dragN = null;
+    ed.querySelectorAll('.cblk').forEach(el => {
+      el.addEventListener('dragstart', (e) => { if (e.target.closest('input,textarea,button,select')) { e.preventDefault(); return; } dragN = Number(el.dataset.n); el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; });
+      el.addEventListener('dragend', () => { el.classList.remove('dragging'); ed.querySelectorAll('.cblk').forEach(x => x.classList.remove('over')); });
+      el.addEventListener('dragover', (e) => { if (dragN == null) return; e.preventDefault(); ed.querySelectorAll('.cblk').forEach(x => x.classList.remove('over')); el.classList.add('over'); });
+      el.addEventListener('drop', (e) => { e.preventDefault(); const to = Number(el.dataset.n); if (dragN == null || to === dragN) return;
+        const o = nos().filter(x => x !== dragN); o.splice(o.indexOf(to) + (dragN < to ? 1 : 0), 0, dragN); dragN = null; renumber(o); });
+    });
+    ed.querySelectorAll('.unit[data-seq]').forEach(row => { const seq = Number(row.dataset.seq);
+      row.querySelectorAll('[data-f]').forEach(i => i.onchange = () => { const f = i.dataset.f;
+        let v = i.type === 'checkbox' ? i.checked : i.type === 'number' ? Math.max(0, Number(i.value)||0) : i.value.trim();
+        if (f === 'label' && !v) { toast('A topic needs a short name', true); i.value = units.find(u => u.seq === seq).label; return; }
+        if (f === 'title' || f === 'reading') v = v || null;
+        upd(seq, { [f]: v }).then(() => { if (f === 'label') draw(); }); });
+      const nt = row.querySelector('[data-note]'); nt.onchange = async () => { try { must(await sb.from('unit_notes').upsert({ unit_seq: seq, body: nt.value.trim() || null, updated_by: S.profile.id, updated_at: new Date().toISOString() })); notes[seq] = nt.value.trim(); toast('Notes saved'); } catch (e) { toast(friendly(e), true); } };
+    });
+    ed.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => pickSections(units.find(u => u.seq === Number(b.dataset.pick))));
+  }
+  function pickSections(u) {
+    const has = new Set(u.refs);
+    modal({ title:`Manual sections — ${u.label}`, wide:true, submit:'Save sections',
+      body:`<p class="small muted">Tick a whole section, or just the parts this class covers. Other classes that already cover a part are shown in grey.</p>
+        <div class="mpick">${manTop().map(t => { const kids = manKids(t.id); const covElse = (id) => units.filter(x => x.seq !== u.seq && x.refs.some(r => r === id || (MANUAL.find(m=>m.id===id)?.parent_id === r))).map(x => x.class_no);
+          return `<div class="mps"><label class="chk b"><input type="checkbox" data-sec="${t.id}" ${has.has(t.id)?'checked':''}> Sec ${t.id} · ${esc(t.title)}${kids.length?'':' <span class="small muted">(no subsections)</span>'}</label>
+            ${kids.length ? `<div class="mpk">${kids.map(k => { const o = covElse(k.id); return `<label class="chk"><input type="checkbox" data-sub="${k.id}" data-par="${t.id}" ${has.has(k.id)||has.has(t.id)?'checked':''}> ${esc(k.id)} ${esc(k.title)}${o.length?` <span class="small muted">· Class ${[...new Set(o)].join(', ')}</span>`:''}</label>`; }).join('')}</div>` : ''}</div>`; }).join('')}</div>`,
+      onOpen: (f) => {
+        f.querySelectorAll('[data-sec]').forEach(c => c.onchange = () => f.querySelectorAll(`[data-par="${c.dataset.sec}"]`).forEach(k => k.checked = c.checked));
+        f.querySelectorAll('[data-sub]').forEach(k => k.onchange = () => { const all = [...f.querySelectorAll(`[data-par="${k.dataset.par}"]`)]; f.querySelector(`[data-sec="${k.dataset.par}"]`).checked = all.every(x => x.checked); });
+      },
+      onSubmit: async (d, f) => {
+        const want = []; manTop().forEach(t => { const kids = manKids(t.id); const sc = f.querySelector(`[data-sec="${t.id}"]`).checked;
+          if (sc) want.push(t.id); else kids.forEach(k => { if (f.querySelector(`[data-sub="${k.id}"]`).checked) want.push(k.id); }); });
+        const add = want.filter(x => !has.has(x)), del = u.refs.filter(x => !want.includes(x));
+        if (del.length) must(await sb.from('unit_manual_refs').delete().eq('unit_seq', u.seq).in('section_id', del));
+        if (add.length) must(await sb.from('unit_manual_refs').insert(add.map(section_id => ({ unit_seq: u.seq, section_id }))));
+        u.refs = want; draw(); toast('Sections saved');
+      } });
+  }
+  draw();
+};
+
+function newCurriculum(curricula) {
+  const src = VERSIONS.filter(v => v.status !== 'draft');
+  modal({ title:'New curriculum', submit:'Create',
+    body:`${inp('name','Name','', 'text','required placeholder="e.g. Sunday course"')}${txt('description','Description (optional)','', 'rows="2"')}
+      ${sel('from','Start from', [['','Blank — add classes myself']].concat(src.map(v => [v.id, 'Copy of ' + verName(v.id)])), '')}`,
+    onSubmit: async (d) => {
+      if (!d.name.trim()) throw new Error('Give it a name.');
+      const c = must(await sb.from('curricula').insert({ name: d.name.trim(), description: d.description.trim() || null }).select().single());
+      const v = must(await sb.from('curriculum_versions').insert({ curriculum_id: c.id, version_no: 1, status: 'draft' }).select().single());
+      if (d.from) { const us = UNITS.filter(u => u.version_id === d.from).sort((a,b) => a.sort - b.sort);
+        for (const u of us) { const n = must(await sb.from('curriculum_units').insert({ version_id: v.id, class_no: u.class_no, sort: u.sort, label: u.label, title: u.title, has_test: u.has_test, is_final: u.is_final, questions: u.questions, reading: u.reading }).select('seq').single());
+          if (u.refs.length) must(await sb.from('unit_manual_refs').insert(u.refs.map(section_id => ({ unit_seq: n.seq, section_id })))); } }
+      toast('Curriculum created'); location.hash = `#/curriculum/${c.id}/${v.id}`;
+    } });
+}
+
+PAGES.questions = async (secId) => {
+  const pg = shell('Question bank');
+  await loadManual();
+  const qs = must(await sb.from('question_bank').select('*').order('created_at'));
+  qs.sort((a,b) => (MANUAL.find(m=>m.id===a.section_id)?.sort||0) - (MANUAL.find(m=>m.id===b.section_id)?.sort||0) || (a.source_no||999) - (b.source_no||999));
+  const secOpts = manTop().flatMap(t => [[t.id, `Sec ${t.id} · ${t.title}`]].concat(manKids(t.id).map(k => [k.id, `   ${k.id} ${k.title}`])));
+  const inSec = (q, s) => !s || q.section_id === s || String(q.section_id).split('.')[0] === s;
+  const review = qs.filter(q => q.answer_status === 'needs_review' && q.active).length;
+  pg.innerHTML = curTabs('q') + `
+    ${review ? `<div class="alert small"><span><b>${review} answer${review>1?'s':''} still need a staff review.</b> The manual's 100 questions come without answers, so the answers were drafted from the manual text. Open each one, check it, and tick “Answer reviewed”.</span></div>` : ''}
+    <div class="card"><div class="hd"><select class="i" id="qs" style="max-width:340px">${[['','All sections']].concat(secOpts).map(([v,l]) => `<option value="${esc(v)}" ${v===(secId||'')?'selected':''}>${esc(l)}</option>`).join('')}</select>
+      <input class="i" id="qf" placeholder="Search…" style="max-width:220px"><span class="sp"></span>${isMgr() ? `<button class="btn sm p" id="qa">${ic('plus')}Add question</button>` : ''}</div>
+      <div class="bd np tw" id="ql"></div></div>`;
+  const ql = pg.querySelector('#ql'), qsel = pg.querySelector('#qs'), qf = pg.querySelector('#qf');
+  const drawQ = () => { const s = qsel.value, f = qf.value.trim().toLowerCase();
+    const list = qs.filter(q => inSec(q, s) && (!f || (q.prompt + ' ' + (q.answer||'')).toLowerCase().includes(f)));
+    ql.innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Section</th><th>Question</th><th>Answer</th><th></th></tr></thead><tbody>${list.map(q => `<tr class="${isMgr()?'click':''} ${q.active?'':'muted'}" data-q="${q.id}">
+      <td class="small"><span class="badge blue">${esc(q.section_id)}</span>${q.source==='manual_s12'?`<div class="muted">Manual #${q.source_no}</div>`:''}</td>
+      <td>${esc(q.prompt)}${q.active?'':' <span class="badge">Hidden</span>'}</td><td class="small">${esc(q.answer||'—')}</td>
+      <td>${q.answer_status==='reviewed'?'<span class="badge green">Reviewed</span>':'<span class="badge amber">Needs review</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No questions here yet.</div>';
+    if (isMgr()) ql.querySelectorAll('[data-q]').forEach(r => r.onclick = () => qForm(qs.find(x => x.id === r.dataset.q))); };
+  qsel.onchange = () => { history.replaceState(null, '', `#/questions${qsel.value ? '/' + qsel.value : ''}`); drawQ(); }; qf.oninput = drawQ;
+  const qForm = (q = {}) => modal({ title: q.id ? 'Edit question' : 'Add question', wide:true, submit:'Save',
+    body:`${sel('section_id','Manual section', secOpts, q.section_id || qsel.value || '5.1')}${txt('prompt','Question', q.prompt||'', 'rows="3" required')}${txt('answer','Answer', q.answer||'', 'rows="2"')}
+      <div class="row">${chk('reviewed','Answer reviewed', q.answer_status==='reviewed')}${chk('active','Use in quizzes', q.id ? q.active : true)}</div>
+      ${q.source==='manual_s12' ? `<div class="small muted">Question #${q.source_no} from the manual's “Test Your Knowledge” section — it can be hidden but not deleted.</div>` : ''}
+      ${q.id && q.source==='custom' ? `<button type="button" class="btn sm d mt" id="qdel">Delete question</button>` : ''}`,
+    onOpen: (f, close) => { const del = f.querySelector('#qdel'); if (del) del.onclick = async () => { if (!confirm('Delete this question?')) return; try { must(await sb.from('question_bank').delete().eq('id', q.id)); close(); toast('Deleted'); route(); } catch (e) { toast(friendly(e), true); } }; },
+    onSubmit: async (d) => { if (!d.prompt.trim()) throw new Error('Type the question.');
+      const row = { section_id: d.section_id, prompt: d.prompt.trim(), answer: d.answer.trim() || null, answer_status: d.reviewed ? 'reviewed' : 'needs_review', active: !!d.active, updated_at: new Date().toISOString() };
+      if (q.id) must(await sb.from('question_bank').update(row).eq('id', q.id)); else must(await sb.from('question_bank').insert({ ...row, source: 'custom' }));
+      toast('Saved'); route(); } });
+  const qa = pg.querySelector('#qa'); if (qa) qa.onclick = () => qForm();
+  drawQ();
+};
+
+// Class-night quiz: questions pulled from the bank for that night's manual sections.
+async function quizModal(units, title) {
+  await loadManual();
+  const qs = must(await sb.from('question_bank').select('*').eq('active', true));
+  const want = units.reduce((a, u) => a + (u.has_test ? (u.questions || 0) : 0), 0) || 10;
+  const pool = qs.filter(q => units.some(u => qMatches(u, q)));
+  const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  let pick = shuffle(pool).slice(0, want);
+  const list = () => pick.map((q, i) => `<li><b>${esc(q.prompt)}</b><div class="small muted">Answer: ${esc(q.answer||'—')}${q.answer_status==='reviewed'?'':' <span class="badge amber">needs review</span>'}</div></li>`).join('');
+  const untagged = units.every(u => !(u.refs||[]).length);
+  modal({ title: `Quiz — ${title}`, wide:true, submit:'Print quiz',
+    body: untagged ? `<div class="alert"><span>This class's topics aren't tagged with NH Driver's Manual sections yet, so no questions can be pulled. An Admin or Office user can tag them under <a href="#/curriculum">Curriculum</a>.</span></div>`
+      : `<p class="small muted">${pool.length} question${pool.length===1?'':'s'} in the bank match tonight's manual sections${pool.length < want ? ` — fewer than the ${want} this test calls for. Add more under <a href="#/questions">Question bank</a>.` : `; ${want} picked at random.`}</p>
+        <div class="row mb"><button type="button" class="btn sm" id="qshuf">Shuffle</button><button type="button" class="btn sm" id="qkey">Print answer key</button></div><ol class="qlist" id="qli">${list()}</ol>`,
+    onOpen: (f) => { const sh = f.querySelector('#qshuf'); if (!sh) return;
+      sh.onclick = () => { pick = shuffle(pool).slice(0, want); f.querySelector('#qli').innerHTML = list(); };
+      f.querySelector('#qkey').onclick = () => printQuiz(pick, title, true); },
+    onSubmit: () => { if (untagged || !pick.length) return; printQuiz(pick, title, false); return false; } });
+}
+function printQuiz(pick, title, key) {
+  printDoc(`${title} ${key ? 'answer key' : 'quiz'}`, `<div class="sh"><div><b>${esc(SN())}</b><br>${esc(title)}</div><div class="r">Name: ______________________<br>Date: ____________</div></div>
+    <h1>${key ? 'ANSWER KEY' : 'QUIZ'}</h1><ol style="font-size:13px;line-height:1.5">${pick.map(q => `<li style="margin-bottom:14px">${esc(q.prompt)}${key ? `<div><b>${esc(q.answer||'')}</b></div>` : '<div style="border-bottom:1px solid #000;height:20px"></div>'}</li>`).join('')}</ol>
+    <div class="foot">Questions from the NH Driver's Manual (DSMV 360) question bank</div>`);
+}
 
 /* ================= PORTAL (student / parent / private driver) ================= */
 function portalShell(title) {
@@ -2414,14 +2703,14 @@ PAGES.home = async () => {
   const next = mine.filter(l => l.status==='scheduled' && new Date(l.starts_at) > new Date());
   const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,x)=>a+Number(x.amount),0);
   const upc = cls.filter(c => c.student_id === s.id && c.date >= localDate()).slice(0, 4);
-  const owed = OUTLINE.filter(o => marks.some(m => m.outline_seq === o.seq && m.status === 'absent' && !m.essay_received));
+  const owed = UNITS.filter(o => marks.some(m => m.outline_seq === o.seq && m.status === 'absent' && !m.essay_received));
   let handouts = []; if (s.class_id) { try { handouts = must(await sb.from('class_documents').select('id,title,file_path,uploaded_at').eq('class_id', s.class_id).eq('shared_with_students', true).is('archived_at', null).order('uploaded_at', { ascending:false })); } catch (e) {} }
   const nx = next[0], nc = upc[0];
   const prow = (l, v, of) => `<div class="prow"><span>${l}</span>${bar(v, of)}<b>${hrs(v)}<span class="muted"> / ${of/60}h</span></b></div>`;
   pg.innerHTML = `${owed.length ? `<div class="alert red"><span><b>Essay due:</b> ${owed.map(o=>esc(o.label)).join(', ')}</span></div>`:''}
     <div class="card mb"><div class="hd"><h3>Next drive</h3><span class="sp"></span>${canRequest()?`<a class="btn sm p" href="#/request">${ic('plus')}Request</a>`:''}</div>
       <div class="bd">${nx ? `<div class="big-when">${fmtDs(nx.starts_at)} · ${fmtT(nx.starts_at)}</div><div class="small muted">${nx.role==='observer'?'Observing · ':''}${esc(nx.instructor_name||'')}</div>${placesHtml(nx)}${next.length>1?`<a class="small" href="#/drives">+${next.length-1} more</a>`:''}` : '<div class="muted">No drive booked.</div>'}</div></div>
-    ${s.kind==='driver_ed' && nc ? `<div class="card mb"><div class="hd"><h3>Next class</h3></div><div class="bd"><div class="big-when">${fmtDs(nc.date)} · ${fmtTime(nc.start_time)}</div><div class="small muted">Class ${nc.class_no||''} · ${esc(classChapters(nc.class_no))}</div></div></div>` : ''}
+    ${s.kind==='driver_ed' && nc ? `<div class="card mb"><div class="hd"><h3>Next class</h3></div><div class="bd"><div class="big-when">${fmtDs(nc.date)} · ${fmtTime(nc.start_time)}</div><div class="small muted">Class ${nc.class_no||''} · ${esc(classChapters(nc.class_no, s.class_id))}</div>${outlineFor(s.class_id).filter(o => o.class_no === nc.class_no && o.reading).map(o => `<div class="small mt">📖 ${esc(o.reading)}</div>`).join('')}</div></div>` : ''}
     <div class="card mb"><div class="hd"><h3>My hours</h3></div><div class="bd">${s.kind==='driver_ed' ? prow('Classroom', p.classroom_min||0, 1800) + prow('Driving', p.btw_min||0, 600) + prow('Observing', p.obs_min||0, 360) : `<div class="prow"><span>Driving</span><b>${hrs(p.btw_min)}</b></div>`}</div></div>
     ${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : ''}
     ${handouts.length ? `<div class="card mb"><div class="hd"><h3>Handouts</h3></div><div class="bd np">${handouts.map(h => `<button class="li-btn" data-ho="${esc(h.file_path)}">${ic('file')}<span>${esc(h.title)}</span></button>`).join('')}</div></div>` : ''}
@@ -2507,7 +2796,7 @@ async function studentPacket(st) {
       ${row('Status', st.status + (st.locked_at ? ` — graduated ${fmtD(st.locked_at)}, record locked` : ''))}${row('Onboarded', st.onboarded_at ? fmtDT(st.onboarded_at) : '')}</table>
     <h2>Hours</h2><table>${row('Classroom', hrs(prog.classroom_min))}${row('Behind the wheel', hrs(prog.btw_min))}${row('Observation', hrs(prog.obs_min))}</table>
     <h2>Certificates (DSMV 210)</h2>${cards.length ? `<table class="l"><tr><th>Number</th><th>Status</th><th>Issued</th><th>Void reason</th></tr>${cards.map(c => `<tr><td>${esc(c.cert_no)}</td><td>${c.status}</td><td>${fmtD(c.issued_at)}</td><td>${esc(c.void_reason||'')}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
-    <h2>Classroom attendance (by chapter)</h2><table class="l"><tr><th>Chapter</th><th>Status</th><th>Make-up essay</th></tr>${OUTLINE.map(o => { const m = marks.find(x => x.outline_seq === o.seq);
+    <h2>Classroom attendance (by chapter)</h2><table class="l"><tr><th>Chapter</th><th>Status</th><th>Make-up essay</th></tr>${outlineFor(st.class_id).map(o => { const m = marks.find(x => x.outline_seq === o.seq);
       return `<tr><td>${esc(o.label)}</td><td>${m ? m.status : '—'}</td><td>${m && m.status === 'absent' ? (m.essay_received ? 'Received' : 'Not received') : ''}</td></tr>`; }).join('')}</table>
     <h2>Test scores</h2>${grades.length ? `<table class="l"><tr><th>Test</th><th>Wrong</th><th>Score</th></tr>${grades.sort((a, b) => (a.grade_items?.outline_seq||0) - (b.grade_items?.outline_seq||0)).map(g => `<tr><td>${esc(g.grade_items?.name)}</td><td>${g.wrong ?? ''}</td><td>${g.points ?? ''} / ${g.grade_items?.max_points ?? ''}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
     <h2>Drive log</h2>${lessons.length ? `<table class="l"><tr><th>Date</th><th>Time</th><th>Instructor</th><th>Status</th><th>Lesson / route</th><th>Rating</th></tr>${lessons.map(l => `<tr><td>${fmtD(l.starts_at)}</td><td>${fmtT(l.starts_at)}–${fmtT(l.ends_at)}</td><td>${esc(l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name||''))}</td><td>${l.status}</td><td>${esc([l.hour_no, l.route].filter(Boolean).join(' · '))}</td><td>${esc(l.rating||'')}</td></tr>`).join('')}</table>` : '<p class="m">None</p>'}
