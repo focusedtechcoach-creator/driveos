@@ -2280,7 +2280,7 @@ function demoCard() {
       <li>Texts never go to the sample families. If texting is on, they go only to the demo phone below.</li>
       <li>Card payments use Square's test mode until you switch Square to production.</li></ul>
     <div class="row" style="gap:8px;flex-wrap:wrap"><input class="i" id="demoto" style="max-width:220px" placeholder="Your cell for demo texts" value="${esc(S.settings.demo_text_to||'')}"><button class="btn sm" id="demotosave">Save demo phone</button>
-      <span class="sp"></span><button class="btn sm" id="demoseed">Load demo data</button><button class="btn sm d" id="golive">Go live…</button></div>
+      <span class="sp"></span><button class="btn sm" id="demoseed">Load demo data</button>${S.profile.role === 'developer' ? '<button class="btn sm" id="demoreset">Reset demo data…</button>' : ''}<button class="btn sm d" id="golive">Go live…</button></div>
     <div class="small muted mt" id="demostat"></div></div></div>`;
 }
 async function wireDemo(pg) {
@@ -2291,6 +2291,12 @@ async function wireDemo(pg) {
     try { must(await sb.from('settings').upsert({ key:'demo_text_to', value: v, updated_at:new Date().toISOString() })); S.settings.demo_text_to = v; toast(v ? 'Demo texts will go to ' + v : 'Demo texts turned off'); } catch (e) { toast(friendly(e), true); } };
   q('#demoseed').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'Loading…';
     try { const r = await callEdge('demo-data', { action:'seed' }); toast(`Loaded ${r.students} students, ${r.drives} drives`); route(); } catch (x) { toast(friendly(x), true); e.target.disabled = false; e.target.textContent = 'Load demo data'; } };
+  const rs = q('#demoreset'); if (rs) rs.onclick = () => modal({ title:'Reset demo data', submit:'Reset demo data', danger:true,
+    body: `<p>Clears every sample student, class, drive, payment and document, then loads a fresh demo school. The app stays in demo mode, and demo logins, settings, curricula and the question bank are kept.</p>
+      <div class="alert"><div><b>Anything you added during the demo is cleared too</b> — students, classes, drives and payments. Real staff accounts are kept.</div></div>
+      ${inp('confirm','Type RESET to confirm','', 'text', 'autocomplete="off" required')}`,
+    onSubmit: async (d) => { if (d.confirm.trim().toUpperCase() !== 'RESET') throw new Error('Type RESET to confirm.');
+      const r = await callEdge('demo-data', { action:'reset', confirm: d.confirm }); toast(`Demo reset — loaded ${r.students} students, ${r.drives} drives`); await loadOutline(true); route(); } });
   q('#golive').onclick = () => modal({ title:'Go live', submit:'Delete demo data and go live', danger:true,
     body: `<div class="alert"><div><b>This can't be undone.</b> Every sample student, class, drive, payment, document and demo login is deleted. Real accounts (yours and any staff you've added), settings and locations are kept.</div></div>
       <p class="small">After this, every record is kept for 5 years and can't be deleted, and demo mode can't be turned back on. Then you can import your own data from Settings → Import.</p>

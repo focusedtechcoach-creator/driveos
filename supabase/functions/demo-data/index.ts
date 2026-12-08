@@ -2,6 +2,7 @@
 // Actions:
 //   status   (Admin)                      → { demo_mode, went_live_at, counts }
 //   seed     (Admin, or the database's own private seed key) → loads the demo school
+//   reset    (Developer, confirm: "RESET", demo mode only) → clears the sample school and loads it fresh (stays in demo mode)
 //   go_live  (Admin, confirm: "GO LIVE")  → deletes every demo record, file and demo login; demo mode can never be turned back on
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -140,6 +141,19 @@ Deno.serve(async (req) => {
       return json({ demo_mode: demo, went_live_at: await setting("went_live_at"), counts });
     }
     if (b.action === "seed") return await seed();
+
+    if (b.action === "reset") {
+      if (!me || me.role !== "developer") return json({ error: "Only the Developer can reset demo data." }, 403);
+      if (String(b.confirm || "").trim().toUpperCase() !== "RESET") return json({ error: "Type RESET to confirm." }, 400);
+      if ((await setting("demo_mode")) !== true) return json({ error: "The app is live — demo data can no longer be reset." }, 409);
+      const { data: res, error } = await admin.rpc("demo_reset_purge", { p_by: me.id });
+      if (error) throw new Error(error.message);
+      let files = 0; for (const bk of BUCKETS) files += await removeAllFiles(bk);
+      const out = await seed();
+      const loaded = await out.json();
+      if (out.status !== 200) return json({ error: "Cleared, but reloading failed: " + (loaded.error || out.status) }, 500);
+      return json({ ok: true, cleared: res, files, ...loaded });
+    }
 
     if (b.action === "go_live") {
       if (String(b.confirm || "").trim().toUpperCase() !== "GO LIVE") return json({ error: 'Type GO LIVE to confirm.' }, 400);
