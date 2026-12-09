@@ -355,8 +355,7 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') { RECOVERY =
 function navItems() {
   const r = S.profile.role;
   if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];
-  if (!isStaff()) { const pays = (S.myStudents || []).some(x => x.payer === 'student');
-    return [['home','Home','home'],['study','Study','book'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']].concat(pays ? [['billing','Payments','card']] : []); }
+  if (!isStaff()) return [['home','Home','home'],['study','Study','book'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']];   // students never see payments
   const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book'],['slots','Open spots','plus']];
   items.push(['payments','Payments','card']);
   if (isMgr()) items.push(['records','Records','archive']);
@@ -1818,7 +1817,7 @@ function studentForm(s = {}, opts = {}) {
     <div class="fr">${inp('address','Physical address', s.address||'')}<div class="fr3">${inp('city','Town', s.city||'')}${inp('state','State', s.state||'NH', 'text','maxlength="2"')}${inp('zip','Zip', s.zip||'', 'text','inputmode="numeric" maxlength="10"')}</div></div>
     <div class="fr">${inp('high_school','School', s.high_school||'', 'text','list="schoollist"')}<div data-cls></div></div><datalist id="schoollist">${(S.settings.schools||[]).map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <div class="fr3">${inp('parent_name','Parent / guardian', s.parent_name||'')}${inp('parent_phone','Parent cell', s.parent_phone||'', 'tel')}${inp('parent_email','Parent email', s.parent_email||'', 'email')}</div>
-    <div class="payerbox">${sel('payer','Who pays?', [['parent','Parent / guardian — student is under 18'],['student','Student pays — adult (18+) or private drives']], s.payer || autoPayer(s.kind||'driver_ed', s.dob))}
+    <div class="payerbox">${sel('payer','Who pays?', [['parent','Parent / guardian — student is under 18'],['student','Adult student pays for themself (gets a separate payments login)']], s.payer || autoPayer(s.kind||'driver_ed', s.dob))}
       <div class="small muted" data-payhint></div></div>
     <div class="optin">${chk('sms_consent', `<span><b>Text opt-in confirmed.</b> I confirm the student and parent/guardian agreed to receive texts from ${esc(SN())}: welcome &amp; login link, drive reminders and payment notices. They can reply STOP any time.</span>`, s.sms_consent ?? false)}</div>
     <div class="fr">${inp('prior_btw_min','Behind-the-wheel minutes before the app (transfer)', s.prior_btw_min||0, 'number','min="0"')}${inp('prior_obs_min','Observation minutes before the app (transfer or spreadsheet)', s.prior_obs_min||0, 'number','min="0"')}</div>
@@ -1986,7 +1985,7 @@ PAGES.student = async (id, tab='overview') => {
       <div class="small muted mt">Parents with more than one student use the same email — the login is linked to each child.</div>`;
     bindInviteCopy(el);
     el.querySelector('#sl').onclick = async () => { try { const n = must(await sb.rpc('create_student_invites', { p_student: id })); toast(n ? `${n} login link${n>1?'s':''} created and queued to send` : 'Add a phone or email for the parent/student first', !n); route(); } catch (e) { toast(friendly(e), true); } };
-    el.querySelector('#il').onclick = () => modal({ title:'Create login', body:`${sel('relation','Login type', s.payer==='student' ? [['student','Student (pays in their own login)']] : [['parent','Parent / guardian (payments)'],['student','Student']])}
+    el.querySelector('#il').onclick = () => modal({ title:'Create login', body:`${sel('relation','Login type', [['parent', s.payer==='student' ? 'Payer — payments login for this adult student' : 'Parent / guardian (payments)'],['student','Student (no payments)']])}
       ${inp('full_name','Name', s.payer==='student'?sname(s):(s.parent_name||''), 'text','required')}${inp('email','Email', s.payer==='student'?(s.email||''):(s.parent_email||''), 'email','required')}${inp('phone','Phone', s.parent_phone||'', 'tel')}
       ${inp('password','Temporary password (8+ characters — share it with them)','', 'text','minlength="8"')}<div class="small muted">Leave the password blank if this email already has a login (e.g. a parent with another student).</div>`,
       onSubmit: async (d) => { await callFn({ action:'create_portal', student_id:id, ...d }); toast('Login created'); route(); } });
@@ -2870,7 +2869,7 @@ function portalShell(title) {
   return pg;
 }
 const feePct = () => Number(S.settings.card_fee_pct ?? 3);
-const canPay = () => { const r = (S.rel||{})[S.curStudent?.id]; return r === 'parent' ? S.curStudent?.payer !== 'student' : r === 'student' && S.curStudent?.payer === 'student'; };
+const canPay = () => (S.rel||{})[S.curStudent?.id] === 'parent';   // only the parent / payer login sees balances and pays
 function payBox(due) {
   if (!canPay() || due <= 0) return '';
   return `<div class="paybox"><div class="row"><div><div class="small muted">Remaining balance</div><div class="pb-amt">${money(due)}</div></div><span class="sp"></span>${ic('card')}</div>
@@ -2946,7 +2945,7 @@ PAGES.drives = async () => {
     return H(l) > 24 ? `<button class="btn sm" data-ch="${l.id}">Change</button><button class="btn sm" data-cx="${l.id}">Cancel</button>`
       : `<button class="btn sm d" data-ff="${l.id}">Can't make it</button>`; };
   const tbl = (ls, withAct) => `<table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th><th>Type</th><th>Instructor</th><th>Pickup</th><th>Status</th>${withAct?'<th></th>':''}</tr></thead><tbody>${ls.map(l => `<tr><td class="c-time"><b>${fmtDs(l.starts_at)}</b></td><td>${fmtT(l.starts_at)} · ${hrs(durMin(l.starts_at,l.ends_at))}</td><td>${l.role==='observer'?'Observing':'Driving'}</td><td>${esc(l.instructor_name)}</td><td>${placesHtml(l) || '—'}</td><td><span class="st ${stl[l.status]?.[0]||''}">${stl[l.status]?.[1]||esc(l.status)}</span>${withAct && H(l) <= 24 ? '<div class="sub amber">Within 24 hours</div>':''}</td>${withAct?`<td class="c-act">${actions(l)}</td>`:''}</tr>`).join('')}</tbody></table>`;
-  pg.innerHTML = `${canRequest() ? `<div class="note"><div><b>Need to change or cancel?</b><div class="small">Do it here at least 24 hours before your drive. Within 24 hours, cancelling counts as a forfeit (${money(fee)} flat fee), and the fee has to be paid before your next drive can be booked.</div></div></div>` : ''}
+  pg.innerHTML = `${canRequest() ? `<div class="note"><div><b>Need to change or cancel?</b><div class="small">Do it here at least 24 hours before your drive. Within 24 hours, cancelling counts as a forfeit: a ${money(fee)} flat fee. Your parent/guardian is texted to pay it in the parent app, and it has to be paid before your next drive can be booked.</div></div></div>` : ''}
     <div class="card mb"><div class="hd"><h3>Upcoming</h3></div><div class="bd np tw">${up.length ? tbl(up, true) : '<div class="empty">No drives scheduled.</div>'}</div></div>
     <div class="card"><div class="hd"><h3>Past drives</h3></div><div class="bd np tw">${past.length ? tbl(past, false) : '<div class="empty">No drives yet.</div>'}</div></div>`;
   const req = (lid, kind) => { const l = lessons.find(x => x.id === lid);
@@ -2956,8 +2955,8 @@ PAGES.drives = async () => {
   const priv = s.kind === 'private';
   pg.querySelectorAll('[data-ff]').forEach(b => b.onclick = () => { const l = lessons.find(x => x.id === b.dataset.ff); const f = fee;
     modal({ title:"Can't make this drive?", danger:true, submit:`Forfeit drive (${money(f)})`,
-      body:`<p><b>${fmtDT(l.starts_at)}</b> with ${esc(l.instructor_name)}</p><div class="note warn"><div><b>This drive is less than 24 hours away.</b><div class="small">If you forfeit:</div><ul class="lk-list"><li>The drive is cancelled.</li><li>A <b>${money(f)} forfeit fee</b> is added.</li><li><b>No future drives can be scheduled until it's paid.</b></li>${priv ? '<li>You\'ll get a text with a link to pay.</li>' : '<li><b>Your parent/guardian will be notified by text</b> to pay the fee.</li>'}</ul></div></div>`,
-      onSubmit: async () => { must(await sb.rpc('student_forfeit', { p_lesson: l.id })); toast(priv ? 'Drive forfeited — we texted you a link to pay' : 'Drive forfeited — your parent was texted to pay the fee'); route(); } }); });
+      body:`<p><b>${fmtDT(l.starts_at)}</b> with ${esc(l.instructor_name)}</p><div class="note warn"><div><b>This drive is less than 24 hours away.</b><div class="small">If you forfeit:</div><ul class="lk-list"><li>The drive is cancelled.</li><li>A <b>${money(f)} forfeit fee</b> is added.</li><li><b>No future drives can be scheduled until it's paid.</b></li><li><b>Your parent/guardian will be notified by text</b> to pay the ${money(f)} forfeit fee in the parent app.</li></ul></div></div>`,
+      onSubmit: async () => { must(await sb.rpc('student_forfeit', { p_lesson: l.id })); toast('Drive forfeited — your parent/guardian was texted to pay the fee in the parent app'); route(); } }); });
   pg.querySelectorAll('[data-ch]').forEach(b => b.onclick = () => req(b.dataset.ch, 'change'));
   pg.querySelectorAll('[data-cx]').forEach(b => b.onclick = () => { const l = lessons.find(x => x.id === b.dataset.cx);
     modal({ title:'Cancel this drive?', danger:true, submit:'Cancel drive', body:`<p><b>${fmtDT(l.starts_at)}</b> with ${esc(l.instructor_name)}</p><p class="small">It's more than 24 hours away, so there's no fee. Your instructor is told right away.</p>`,

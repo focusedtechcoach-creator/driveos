@@ -24,6 +24,7 @@ const DEMO_USERS: Record<string, { name: string; role: string; phone: string }> 
   ava: { name: "Ava Brooks", role: "student", phone: "(603) 555-0107" },
   dana: { name: "Dana Brooks", role: "parent", phone: "(603) 555-0147" },
   noah: { name: "Noah Evans", role: "student", phone: "(603) 555-0199" },
+  laura: { name: "Laura Evans", role: "parent", phone: "(603) 555-0198" },
 };
 
 async function setting(key: string) {
