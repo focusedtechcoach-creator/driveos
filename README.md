@@ -106,3 +106,7 @@ The developer login has a **Square card payments** card at the top of Settings. 
 - A submission creates the student in that class (or updates them if the same name + birth date is already there), queues the student + parent login texts, and marks the record **Needs review**. The teacher taps **Review** when photographing the student's ID/birth certificate and confirms the name and date of birth.
 - The link works from 14 days before the first class to 7 days after (always in demo mode), with flood limits.
 - **Incomplete documents** bubble: students, parents and staff tap it to see exactly what's missing. The e-signed device policy counts as received.
+
+## Deploying front-end changes
+
+Bump the `?v=` numbers on `styles.css` and `app.js` in `app/app.html` with every change, or browsers and phones keep running the cached old version. `app.html` itself is served `no-cache` (see `app/_headers`).
