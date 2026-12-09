@@ -354,9 +354,9 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') { RECOVERY =
 /* ---------------- shell & routing ---------------- */
 function navItems() {
   const r = S.profile.role;
-  if (S.profile.role === 'parent') return [['billing','Payments','card']];
+  if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];
   if (!isStaff()) { const pays = (S.myStudents || []).some(x => x.payer === 'student');
-    return [['home','Home','home'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat']].concat(pays ? [['billing','Payments','card']] : []); }
+    return [['home','Home','home'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']].concat(pays ? [['billing','Payments','card']] : []); }
   const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book'],['slots','Open spots','plus']];
   items.push(['payments','Payments','card']);
   if (isMgr()) items.push(['records','Records','archive']);
@@ -952,9 +952,10 @@ const docBar = (have, need) => { const p = need ? Math.round(have / need * 100) 
   return `<div class="dbar ${p>=100?'full':p>=50?'mid':'low'}"><i style="width:${p}%"></i></div><div class="sub">${have} of ${need} documents${p>=100?' · complete':''}</div>`; };
 
 PAGES.documents = async (tab = 'students', sub) => {
-  if (!['students','classroom','state','green'].includes(tab)) tab = 'students';
+  if (!isStaff()) return portalDocuments();
+  if (!['students','classroom','school','state','green'].includes(tab)) tab = 'students';
   const pg = shell('Documents');
-  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['state','State forms'],['green','Green cards']];
+  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents'],['state','State forms'],['green','Green cards']];
   pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}</a>`).join('')}</div><div id="dc"></div>`;
   const dc = pg.querySelector('#dc');
   await loadOutline();
@@ -989,6 +990,33 @@ PAGES.documents = async (tab = 'students', sub) => {
     bindSel();
     dc.querySelector('#q').oninput = (e) => { const v = e.target.value.toLowerCase(); dc.querySelectorAll('tbody tr').forEach(r => r.style.display = !v || r.dataset.name.includes(v) ? '' : 'none'); };
     dc.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => studentDocs(studs.find(s => s.id === b.dataset.sd), () => route()));
+    return;
+  }
+
+  /* ---- school documents (generic, every classroom) ---- */
+  if (tab === 'school') {
+    const showArch = location.hash.includes('arch=1');
+    const all = must(await sb.from('school_documents').select('*').order('sort').order('title'));
+    const docs = all.filter(d => showArch ? d.archived_at : !d.archived_at); const nArch = all.filter(d => d.archived_at).length;
+    const cats = [...new Set(all.map(d => d.category))];
+    dc.innerHTML = `<div class="note"><div><b>Generic documents for every classroom.</b> Students and parents see these under <b>Documents</b> in their app, each with the description below.${isMgr() ? ' Upload, edit the description, or change who can see each one.' : ''}</div></div>
+      ${isMgr() ? `<div class="row mb"><span class="sp"></span><button class="btn p" id="up">${ic('plus')}Upload document</button></div>` : ''}
+      ${docs.length ? schoolDocList(docs, true) : `<div class="card"><div class="empty">${showArch ? 'No archived documents.' : 'No school documents yet.'}</div></div>`}
+      <div class="row small muted mt"><span>Kept for 5 years (NH Saf-C 3114.05). Archived ones are hidden, not deleted.</span><span class="sp"></span>${nArch||showArch?`<a href="#/documents/school${showArch?'':'?arch=1'}">${showArch?'Back to current documents':`Show archived (${nArch})`}</a>`:''}</div>`;
+    bindSchoolDocs(dc, docs);
+    const form = (d = {}) => modal({ title: d.id ? 'Edit document' : 'Upload school document', wide:true, submit: d.id ? 'Save' : 'Upload',
+      body:`${inp('title','Title', d.title||'', 'text','required')}<div class="fr">${inp('category','Section', d.category||'School forms', 'text','required list="sdcats"')}${sel('audience','Who can see it', SDOC_AUD, d.audience||'all')}</div><datalist id="sdcats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+        ${txt('description','Description (what it is and what to do with it)', d.description||'', 'rows="5"')}${d.id ? '' : '<label class="f"><span>File (PDF, photo, Word…)</span><input class="i" type="file" name="file" required></label>'}`,
+      onSubmit: async (v, f) => { const row = { title:v.title.trim(), category:v.category.trim() || 'School forms', audience:v.audience, description:v.description.trim() || null };
+        if (!row.title) throw new Error('Add a title.');
+        if (d.id) { must(await sb.from('school_documents').update(row).eq('id', d.id)); toast('Saved'); }
+        else { const file = f.querySelector('[name=file]').files[0]; if (!file) throw new Error('Choose a file.'); const r = await putFile('school-docs', 'general', file);
+          must(await sb.from('school_documents').insert({ ...row, file_path:r.path, mime:r.mime, uploaded_by:S.profile.id })); toast('Uploaded'); }
+        route(); } });
+    const up = dc.querySelector('#up'); if (up) up.onclick = () => form();
+    dc.querySelectorAll('[data-sed]').forEach(b => b.onclick = () => form(docs.find(x => x.id === b.dataset.sed)));
+    dc.querySelectorAll('[data-sar]').forEach(b => b.onclick = async () => { const d = docs.find(x => x.id === b.dataset.sar);
+      try { must(await sb.from('school_documents').update({ archived_at: d.archived_at ? null : new Date().toISOString() }).eq('id', d.id)); toast(d.archived_at ? 'Restored' : 'Archived — hidden but kept for 5 years'); route(); } catch (e) { toast(friendly(e), true); } });
     return;
   }
 
@@ -2719,6 +2747,38 @@ function printQuiz(pick, title, key) {
   printDoc(`${title} ${key ? 'answer key' : 'quiz'}`, `<div class="sh"><div><b>${esc(SN())}</b><br>${esc(title)}</div><div class="r">Name: ______________________<br>Date: ____________</div></div>
     <h1>${key ? 'ANSWER KEY' : 'QUIZ'}</h1><ol style="font-size:13px;line-height:1.5">${pick.map(q => `<li style="margin-bottom:14px">${esc(q.prompt)}${key ? `<div><b>${esc(q.answer||'')}</b></div>` : '<div style="border-bottom:1px solid #000;height:20px"></div>'}</li>`).join('')}</ol>
     <div class="foot">Questions from the NH Driver's Manual (DSMV 360) question bank</div>`);
+}
+
+/* ---------- school documents: shared list for staff and portal ---------- */
+const SDOC_AUD = [['all','Students & parents'],['students','Students only'],['parents','Parents only'],['staff','Staff only']];
+const sdocAud = (a) => (SDOC_AUD.find(x => x[0] === a) || SDOC_AUD[0])[1];
+function schoolDocList(docs, staff) {
+  const cats = [...new Set(docs.map(d => d.category))];
+  return cats.map(cat => `<div class="card mb"><div class="hd"><h3>${esc(cat)}</h3></div><div class="bd np">${docs.filter(d => d.category === cat).map(d => `
+    <div class="sdoc"><div class="sdoc-ic">${ic('file')}</div><div class="sdoc-b"><div class="row" style="gap:8px;flex-wrap:wrap"><b>${esc(d.title)}</b>${staff ? `<span class="badge ${d.audience==='staff'?'':'blue'}">${esc(sdocAud(d.audience))}</span>` : ''}</div>
+      ${d.description ? `<div class="sdoc-d">${esc(d.description)}</div>` : ''}
+      <div class="row mt" style="gap:6px"><button class="btn sm p" data-sop="${d.id}">Open</button>${staff && isMgr() ? `<button class="btn sm" data-sed="${d.id}">Edit</button><button class="btn sm g" data-sar="${d.id}">${d.archived_at ? 'Restore' : 'Archive'}</button>` : ''}</div></div></div>`).join('')}</div></div>`).join('');
+}
+function bindSchoolDocs(root, docs) {
+  root.querySelectorAll('[data-sop]').forEach(b => b.onclick = async () => { const d = docs.find(x => x.id === b.dataset.sop);
+    try { window.open(d.url ? d.url : await fileUrl('school-docs', d.file_path), '_blank'); } catch (e) { toast(friendly(e), true); } });
+}
+async function portalDocuments() {
+  const pg = portalShell('Documents'); const s = S.curStudent;
+  const isStu = s && (S.rel||{})[s.id] === 'student';
+  const [docs, handouts, staff] = await Promise.all([
+    sb.from('school_documents').select('*').is('archived_at', null).order('sort').order('title').then(must),
+    isStu && s.class_id ? sb.from('class_documents').select('id,title,file_path,uploaded_at').eq('class_id', s.class_id).eq('shared_with_students', true).is('archived_at', null).order('uploaded_at', { ascending:false }).then(must).catch(() => []) : [],
+    isStu && s.kind === 'driver_ed' ? sb.rpc('portal_instructors').then(must).catch(() => []) : [] ]);
+  const withPhone = staff.filter(t => t.phone);
+  pg.innerHTML = `<p class="muted mb">Forms, guides and study help for driver's ed. Tap <b>Open</b> to view, print or download.</p>
+    ${handouts.length ? `<div class="card mb"><div class="hd"><h3>From your class</h3></div><div class="bd np">${handouts.map(h => `<button class="li-btn" data-ho="${esc(h.file_path)}">${ic('file')}<span>${esc(h.title)}</span></button>`).join('')}</div></div>` : ''}
+    ${docs.length ? schoolDocList(docs, false) : '<div class="card mb"><div class="empty">No documents yet.</div></div>'}
+    ${withPhone.length ? `<details class="card mb"><summary class="hd"><h3>Instructor phone numbers</h3></summary><div class="bd"><div class="note"><div><b>For students only — not parents.</b><div class="small">Text your own instructor directly. Please don't put all instructors in a group text.</div></div></div>
+      <table class="t"><tbody>${withPhone.map(t => `<tr><td class="b">${esc(t.full_name)}</td><td class="small muted">${esc(t.area||'')}</td><td><a href="sms:${tel(t.phone)}">${esc(t.phone)}</a></td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    <div class="small muted center">Questions? Call the office: <a href="tel:${tel(SP())}">${esc(SP())}</a></div>`;
+  bindSchoolDocs(pg, docs);
+  pg.querySelectorAll('[data-ho]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('class-docs', b.dataset.ho), '_blank'); } catch (e) { toast(friendly(e), true); } });
 }
 
 /* ================= PORTAL (student / parent / private driver) ================= */

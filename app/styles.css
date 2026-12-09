@@ -551,3 +551,7 @@ h1 .six{font-size:13px;vertical-align:4px}
 .tpts input{margin-top:3px;width:18px;height:18px;flex:none}
 .tpts input:checked + span{color:var(--ink2);text-decoration:line-through;text-decoration-color:#cbd5e1}
 .tq{padding:8px 12px 12px;border-top:1px solid var(--line2);background:#fcfcfd} .tq ol{margin:6px 0 0;padding-left:20px} .tq li{margin-bottom:6px}
+/* school documents */
+.sdoc{display:flex;gap:12px;padding:14px 16px;border-top:1px solid var(--line2)} .sdoc:first-child{border-top:0}
+.sdoc-ic{flex:none;width:36px;height:36px;border-radius:10px;background:var(--blue-l);color:var(--blue);display:flex;align-items:center;justify-content:center} .sdoc-ic svg{width:18px;height:18px}
+.sdoc-b{flex:1;min-width:0} .sdoc-d{color:var(--ink2);font-size:13.5px;line-height:1.5;margin-top:4px;overflow-wrap:anywhere}

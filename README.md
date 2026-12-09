@@ -77,3 +77,10 @@ The developer login has a **Square card payments** card at the top of Settings. 
 ## Password reset
 
 "Forgot password?" on the sign-in page sends a Supabase reset email. Use the template in `supabase/email-templates/reset-password.html` (Authentication → Emails → Templates → Reset Password). Its link is `app.html?reset=<token_hash>`, which the app redeems with `verifyOtp` only when the person opens it, so email link-scanners can't use it up and it works on any device. The default Supabase link (`#access_token…&type=recovery`) is also handled. Supabase needs: Site URL and Redirect URLs set to the app's domain, and custom SMTP (the built-in sender only emails project team members).
+
+## School documents (0021)
+
+- Generic documents for every classroom (DMV license forms, school forms, the state's parent guide, study sheets). Run `0021_school_documents.sql`, then the "School documents" block in `supabase/schools/<school>.sql`.
+- Students and parents get **Documents** in their menu: each document with a plain-language description, grouped by section. Students also see their class's shared handouts and their instructors' phone numbers (students only, not parents).
+- Staff see them under **Documents → School documents**. Admin, Office and Developer upload, edit descriptions, set who can see each one (Students & parents / Students only / Parents only / Staff only) and archive. Teachers view.
+- Blank forms ship with the app in `app/docs/` (public, blank state forms). Anything uploaded in the app goes to the private `school-docs` bucket and is only readable by the people the audience allows.
