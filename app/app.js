@@ -292,6 +292,7 @@ async function renderIntake(token) {
   const STEPS = [
     { id:'name', title:"What's your name?", hint:'Type it exactly as it appears on your birth certificate.', fields:[['first_name','First name','text','given-name'],['middle_name','Middle name (optional)','text','additional-name'],['last_name','Last name','text','family-name']],
       check: () => { A.first_name = tidy(A.first_name); A.middle_name = tidy(A.middle_name); A.last_name = tidy(A.last_name); return !A.first_name || !A.last_name ? 'Please type your first and last name.' : null; } },
+    { id:'sex', title:'Sex', hint:'As shown on your birth certificate — the state report asks for it.', fields:[['sex','Sex','mf']], check: () => !['M','F'].includes(A.sex) ? 'Please choose one.' : null },
     { id:'dob', title:'When were you born?', fields:[['dob','Date of birth','date','bday']], live: () => { const a = ageOf(A.dob); return a ? `That makes you <b>${a.y} years, ${a.m} month${a.m===1?'':'s'}</b> old.` : ''; },
       check: () => { const a = ageOf(A.dob); if (!a) return 'Please enter your date of birth.'; if (a.y < 14 || a.y > 90) return 'Please check your date of birth.'; return null; },
       confirm: () => { const a = ageOf(A.dob); return a && (a.y < 15 || a.y > 19) ? `You entered ${fmtD(A.dob)}, which makes you ${a.y}. Is that right?` : null; } },
@@ -325,7 +326,8 @@ async function renderIntake(token) {
         const nm = (v) => String(v || '').toLowerCase().replace(/[^a-z]/g, ''); if (!nm(A.policy_name).includes(nm(A.first_name)) || !nm(A.policy_name).includes(nm(A.last_name))) return 'Sign with the same first and last name you entered at the start.'; return null; } },
   ];
   let i = Math.min(Number(A._step) || 0, STEPS.length);
-  const fieldHtml = ([k, label, type, ac]) => type === 'select' ? `<label class="ik-f"><span>${label}</span><select name="${k}" autocomplete="${ac}">${['NH','ME','MA','VT'].map(x => `<option ${ (A[k] || 'NH') === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`
+  const fieldHtml = ([k, label, type, ac]) => type === 'mf' ? `<div class="ik-mf">${[['M','Male'],['F','Female']].map(([v, l]) => `<label class="ik-opt ${A[k] === v ? 'on' : ''}"><input type="radio" name="${k}" value="${v}" ${A[k] === v ? 'checked' : ''}><b>${v}</b><span>${l}</span></label>`).join('')}</div>`
+    : type === 'select' ? `<label class="ik-f"><span>${label}</span><select name="${k}" autocomplete="${ac}">${['NH','ME','MA','VT'].map(x => `<option ${ (A[k] || 'NH') === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>`
     : type === 'textarea' ? `<label class="ik-f"><span>${label}</span><textarea name="${k}" rows="3">${esc(A[k] || '')}</textarea></label>`
     : `<label class="ik-f"><span>${label}</span><input name="${k}" type="${type}" value="${esc(A[k] || '')}" autocomplete="${ac}" ${type === 'tel' ? 'inputmode="tel"' : ''} ${k === 'zip' ? 'inputmode="numeric" maxlength="5"' : ''} ${['text','email'].includes(type) ? 'autocapitalize="' + (type === 'email' ? 'none' : 'words') + '" spellcheck="false"' : ''}></label>`;
   const head = (n) => `<div class="ik-prog"><i style="width:${Math.round(n / (STEPS.length + 1) * 100)}%"></i></div><div class="small muted">Class ${esc(info.class_code)} · ${esc(info.location || '')} · Step ${Math.min(n + 1, STEPS.length + 1)} of ${STEPS.length + 1}</div>`;
@@ -338,7 +340,7 @@ async function renderIntake(token) {
       ${st.extra2 ? st.extra2() : ''}<div class="ik-live" id="live">${st.live ? st.live() : ''}</div><div class="ik-err" id="err"></div>
       <div class="ik-nav">${i ? '<button type="button" class="btn" id="bk">Back</button>' : ''}<button class="btn p ik-next">Next</button></div></form>`;
     const f = box.querySelector('#ikf');
-    const pull = () => (st.fields || []).forEach(([k]) => { const el = f.querySelector(`[name=${k}]`); if (el) A[k] = el.value; });
+    const pull = () => (st.fields || []).forEach(([k, , type]) => { if (type === 'mf') { const el = f.querySelector(`[name=${k}]:checked`); A[k] = el ? el.value : ''; f.querySelectorAll('.ik-opt').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); return; } const el = f.querySelector(`[name=${k}]`); if (el) A[k] = el.value; });
     f.addEventListener('input', () => { pull(); if (st.live) box.querySelector('#live').innerHTML = st.live(); box.querySelector('#err').textContent = ''; });
     f.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { const el = f.querySelector('[name=high_school]'); el.value = b.dataset.q; A.high_school = b.dataset.q; });
     const bk = box.querySelector('#bk'); if (bk) bk.onclick = () => { pull(); i--; draw(); };
@@ -356,9 +358,9 @@ async function renderIntake(token) {
   const review = () => {
     const sec = (step, rows) => `<div class="ik-rev"><div class="row"><b>${STEPS[step].title.replace(/\?$/, '')}</b><span class="sp"></span><button type="button" class="btn sm g" data-go="${step}">Edit</button></div>${rows.filter(r => r[1]).map(([l, v]) => `<div class="ik-rv"><span>${l}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
     box.innerHTML = `${head(STEPS.length)}<h2>Check everything carefully</h2><p class="ik-hint">This information goes on your state driver education records. Tap <b>Edit</b> to fix anything.</p>
-      ${sec(0, [['Name', [A.first_name, A.middle_name, A.last_name].filter(Boolean).join(' ')]])}${sec(1, [['Born', A.dob ? fmtD(A.dob) : ''], ['Age', (() => { const a = ageOf(A.dob); return a ? `${a.y} years, ${a.m} months` : ''; })()]])}
-      ${sec(2, [['Cell', A.phone]])}${sec(3, [['Email', A.email]])}${sec(4, [['High school', A.high_school]])}${sec(5, [['Address', `${A.address}, ${A.city}, ${A.state || 'NH'} ${A.zip}`]])}${sec(6, [['House color', A.house_color]])}
-      ${A.address2 ? sec(7, [['Second address', A.address2]]) : ''}${sec(8, [['Name', A.parent_name], ['Cell', A.parent_phone], ['Email', A.parent_email]])}${A.notes ? sec(9, [['Notes', A.notes]]) : ''}${sec(10, [['Signed', A.policy_name]])}
+      ${sec(0, [['Name', [A.first_name, A.middle_name, A.last_name].filter(Boolean).join(' ')]])}${sec(1, [['Sex', A.sex === 'M' ? 'Male' : A.sex === 'F' ? 'Female' : '']])}${sec(2, [['Born', A.dob ? fmtD(A.dob) : ''], ['Age', (() => { const a = ageOf(A.dob); return a ? `${a.y} years, ${a.m} months` : ''; })()]])}
+      ${sec(3, [['Cell', A.phone]])}${sec(4, [['Email', A.email]])}${sec(5, [['High school', A.high_school]])}${sec(6, [['Address', `${A.address}, ${A.city}, ${A.state || 'NH'} ${A.zip}`]])}${sec(7, [['House color', A.house_color]])}
+      ${A.address2 ? sec(8, [['Second address', A.address2]]) : ''}${sec(9, [['Name', A.parent_name], ['Cell', A.parent_phone], ['Email', A.parent_email]])}${A.notes ? sec(10, [['Notes', A.notes]]) : ''}${sec(11, [['Signed', A.policy_name]])}
       <label class="ik-chk big"><input type="checkbox" id="ok"> <span><b>Everything above is correct.</b></span></label><div class="ik-err" id="err"></div>
       <div class="ik-nav"><button type="button" class="btn" id="bk">Back</button><button class="btn p ik-next" id="go">Submit my information</button></div>`;
     box.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { i = Number(b.dataset.go); draw(); });
@@ -506,6 +508,7 @@ async function refreshCounts() {
   if (!isStaff()) return;
   const { count } = await sb.from('drive_requests').select('*', { count:'exact', head:true }).eq('status','open').is('handled_by', null);
   setCount('messages', count);
+  try { const due = must(await sb.rpc('dsmv99_due')); setCount('documents', due.length); } catch (e) {}
 }
 
 /* ---------------- easy-read + town tags ---------------- */
@@ -1056,14 +1059,15 @@ const docBar = (have, need) => { const p = need ? Math.round(have / need * 100) 
 
 PAGES.documents = async (tab = 'students', sub) => {
   if (!isStaff()) return portalDocuments();
-  if (!['students','classroom','school','state','green'].includes(tab)) tab = 'students';
+  if (!['students','classroom','school','enrollee','state','green'].includes(tab)) tab = 'students';
   const pg = shell('Documents');
-  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents'],['state','State forms'],['green','Green cards']];
-  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}</a>`).join('')}</div><div id="dc"></div>`;
+  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents'],['enrollee','Enrollee report'],['state','Monthly report'],['green','Green cards']];
+  const due99 = S.counts.documents || 0;
+  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}${k==='enrollee' && due99 ? ` <span class="tabn red">${due99}</span>` : ''}</a>`).join('')}</div><div id="dc"></div>`;
   const dc = pg.querySelector('#dc');
   await loadOutline();
   // classes this user can pick
-  let cq = sb.from('classes').select('id,code,start_date,end_date,status,instructor_id,instructor_ids,location_id,meets,locations(name,address)').order('start_date', { ascending:false });
+  let cq = sb.from('classes').select('id,code,start_date,end_date,status,instructor_id,instructor_ids,location_id,meets,dsmv99_sent_at,dsmv99_sent_by,locations(name,address)').order('start_date', { ascending:false });
   let classes = must(await cq);
   if (teacherView()) { const mine = (c) => c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id); classes = classes.filter(mine).concat(classes.filter(c => !mine(c))); }   // own classes first, others still reachable
   const today0 = localDate();
@@ -1150,6 +1154,56 @@ PAGES.documents = async (tab = 'students', sub) => {
     return;
   }
 
+  /* ---- enrollee report (DSMV 99): every started class, due before its 3rd meeting ---- */
+  if (tab === 'enrollee') {
+    const ids = classes.map(x => x.id);
+    const [allSess, allStuds] = ids.length ? await Promise.all([
+      sb.from('class_sessions').select('class_id,date,start_time,end_time,class_no').in('class_id', ids).order('date').then(must),
+      sb.from('students').select('id,class_id,first_name,middle_name,last_name,dob,sex,address,city,state,zip,phone,parent_phone,intake_status').in('class_id', ids).in('status', ['enrolled','incomplete','completed']).order('last_name').order('first_name').then(must) ]) : [[], []];
+    const today = localDate();
+    const info = classes.map(x => { const ss = allSess.filter(s => s.class_id === x.id); const first = ss[0]?.date || x.start_date, third = ss[2]?.date || null;
+      const started = !!first && first <= today; const n = allStuds.filter(s => s.class_id === x.id).length;
+      const st = x.dsmv99_sent_at ? 'sent' : !started ? 'upcoming' : third && third < today ? 'late' : 'due';
+      return { c: x, ss, first, third, started, n, st }; });
+    const order = { late:0, due:1, sent:2, upcoming:3 };
+    const started = info.filter(r => r.started).sort((a, b) => order[a.st] - order[b.st] || (a.third || '').localeCompare(b.third || ''));
+    const upcoming = info.filter(r => !r.started).sort((a, b) => (a.first || '').localeCompare(b.first || ''));
+    const pending = started.filter(r => r.st !== 'sent');
+    const pick = info.find(r => r.c.id === sub) || pending[0] || started[0] || null;
+    const badge = (r) => r.st === 'sent' ? `<span class="st green">Sent ${fmtDs(r.c.dsmv99_sent_at)}</span>` : r.st === 'late' ? `<span class="st red">Overdue — 3rd class was ${fmtDs(r.third)}</span>`
+      : r.st === 'due' ? `<span class="st ${r.third && daysUntil(r.third) <= 2 ? 'red' : 'amber'}">Due before ${r.third ? fmtDs(r.third) : 'the 3rd class'}</span>` : `<span class="st">Starts ${fmtDs(r.first)}</span>`;
+    const row = (r) => `<tr class="click ${pick && pick.c.id === r.c.id ? 'sel' : ''} ${r.st === 'late' ? 'ac-red' : r.st === 'due' ? 'ac-amber' : r.st === 'sent' ? 'ac-green' : 'ac-grey'}" data-pick="${r.c.id}">
+      <td class="b">${esc(r.c.code)}<div class="sub">${esc(r.c.locations?.name || '')}</div></td><td class="small">${r.first ? fmtDs(r.first) : '—'}</td><td>${r.n}</td><td>${badge(r)}</td></tr>`;
+    let detail = '';
+    if (pick) {
+      const studs = allStuds.filter(s => s.class_id === pick.c.id);
+      const probs = studs.map(s => ({ s, miss: [!s.dob && 'birth date', !s.sex && 'sex', !(s.address && s.city && s.zip) && 'full address', !(s.phone || s.parent_phone) && 'phone'].filter(Boolean) })).filter(x => x.miss.length);
+      const unchecked = studs.filter(s => s.intake_status === 'needs_review');
+      detail = `<div class="card"><div class="hd"><h3>${esc(pick.c.code)} · ${esc(pick.c.locations?.name || '')}</h3><span class="sp"></span>${badge(pick)}</div><div class="bd">
+        <p class="small muted">DSMV 99 — Driver Education Enrollee Report, filled in on the DMV's own form (Rev. 3/22) from the students' opening-day forms. Must reach the DMV <b>before the 3rd class meeting</b>${pick.third ? ` (<b>${fmtDs(pick.third)}</b>)` : ''}.</p>
+        <p><b>${studs.length}</b> student${studs.length === 1 ? '' : 's'} on the roster${studs.length > 30 ? ` — the form holds 30, so ${Math.ceil(studs.length / 30)} copies go in the PDF` : ''}.</p>
+        ${unchecked.length ? `<div class="alert small"><span><b>${unchecked.length} form${unchecked.length > 1 ? 's' : ''} not checked against ID yet:</b> ${unchecked.map(s => esc(s.first_name + ' ' + s.last_name)).join(', ')}. <a href="#/class/${pick.c.id}/dayone">Review on Day one</a></span></div>` : ''}
+        ${probs.length ? `<div class="alert red small"><span><b>Missing information</b> (those boxes print blank): ${probs.map(x => `${esc(x.s.first_name + ' ' + x.s.last_name)} — ${x.miss.join(', ')}`).join('; ')}</span></div>` : studs.length ? '<div class="small green mb">✓ Every student has a birth date, sex, full address and phone.</div>' : ''}
+        <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn p" id="dl99" ${studs.length ? '' : 'disabled'}>${ic('file')}Download PDF (to email)</button><button class="btn" id="pr99" ${studs.length ? '' : 'disabled'}>Print (to mail)</button><span class="sp"></span>
+          ${pick.c.dsmv99_sent_at ? `<span class="small muted">Marked sent ${fmtDT(pick.c.dsmv99_sent_at)}${pick.c.dsmv99_sent_by ? ' by ' + esc(staffName(pick.c.dsmv99_sent_by)) : ''}</span><button class="btn sm g" id="un99">Undo</button>` : `<button class="btn" id="ms99" ${studs.length ? '' : 'disabled'}>✓ Mark as sent to the DMV</button>`}</div></div></div>`;
+    }
+    dc.innerHTML = `${pending.length ? `<div class="alert ${pending.some(r => r.st === 'late') ? 'red' : ''} mb"><span><b>${pending.length} class${pending.length > 1 ? 'es have' : ' has'} started without an enrollee report sent:</b> ${pending.map(r => esc(r.c.code)).join(', ')}. Each one is due before its 3rd class.</span></div>` : started.length ? '<div class="alert blue mb"><span>✓ Every class that has started has its enrollee report marked as sent.</span></div>' : ''}
+      <div class="grid g2" style="align-items:start"><div><div class="card mb"><div class="hd"><h3>Classes that have started</h3></div><div class="bd np tw">${started.length ? `<table class="t stack tbl"><thead><tr><th>Class</th><th>Started</th><th>Students</th><th>Enrollee report</th></tr></thead><tbody>${started.map(row).join('')}</tbody></table>` : '<div class="empty">No classes have started yet.</div>'}</div></div>
+        ${upcoming.length ? `<details class="card"><summary class="hd"><h3>Not started yet (${upcoming.length})</h3></summary><div class="bd np tw"><table class="t stack tbl"><tbody>${upcoming.map(row).join('')}</tbody></table></div></details>` : ''}</div>
+        <div>${detail || '<div class="card"><div class="empty">Pick a class to build its report.</div></div>'}</div></div>`;
+    dc.querySelectorAll('[data-pick]').forEach(r => r.onclick = () => { location.hash = `#/documents/enrollee/${r.dataset.pick}`; });
+    if (pick) {
+      const studs = allStuds.filter(s => s.class_id === pick.c.id);
+      const go = (mode) => print99({ c: pick.c, sess: pick.ss, studs, mode });
+      const dl = dc.querySelector('#dl99'); if (dl) dl.onclick = () => go('download');
+      const pr = dc.querySelector('#pr99'); if (pr) pr.onclick = () => go('print');
+      const ms = dc.querySelector('#ms99'); if (ms) ms.onclick = () => modal({ title: `Mark ${pick.c.code} as sent?`, submit: 'Mark as sent', body: `<p>Confirm the DSMV 99 for <b>${esc(pick.c.code)}</b> was emailed or mailed to the DMV. It's recorded with your name and today's date.</p>`,
+        onSubmit: async () => { must(await sb.rpc('set_dsmv99_sent', { p_class: pick.c.id, p_sent: true })); toast('Marked as sent'); refreshCounts(); route(); } });
+      const un = dc.querySelector('#un99'); if (un) un.onclick = async () => { if (!confirm('Undo "sent" for this class?')) return; try { must(await sb.rpc('set_dsmv99_sent', { p_class: pick.c.id, p_sent: false })); refreshCounts(); route(); } catch (e) { toast(friendly(e), true); } };
+    }
+    return;
+  }
+
   /* ---- state forms ---- */
   if (tab === 'state') {
     const c = classes.find(x => x.id === pickId);
@@ -1159,11 +1213,7 @@ PAGES.documents = async (tab = 'students', sub) => {
     const qp = new URLSearchParams(location.hash.split('?')[1]||''); const month = qp.get('m') || localDate().slice(0,7);
     let c111 = qp.get('c') || '';
     dc.innerHTML = `<div class="grid g2">
-      <div class="card"><div class="hd"><h3>DSMV 99 — Driver Education Enrollee Report</h3></div><div class="bd">
-        <div class="mb">${classSel(false)}</div>
-        <p class="small">Typed and submitted to the DMV <b>before the 3rd class meeting</b> (Saf-C 3110.18).${third?` 3rd meeting: <b>${fmtDs(third.date)}</b>.`:''} ${studs.length} students.</p>
-        <p>${!c ? '' : c.dsmv99_sent_at ? `<span class="st green">Sent ${fmtD(c.dsmv99_sent_at)}</span>` : (third && daysUntil(third.date) <= 3 ? '<span class="st red">Due now</span>' : '<span class="st amber">Not sent yet</span>')}</p>
-        <div class="row"><button class="btn p" id="p99" ${c?'':'disabled'}>Print DSMV 99</button>${c && !c.dsmv99_sent_at ? '<button class="btn" id="m99">Mark as sent</button>':''}</div></div></div>
+      <div class="card"><div class="hd"><h3>DSMV 99 — Enrollee Report</h3></div><div class="bd"><p class="small">Moved to its own tab, with every started class and its deadline.</p><a class="btn p" href="#/documents/enrollee">Open Enrollee report</a></div></div>
       <div class="card"><div class="hd"><h3>DSMV 111 — Driving School Monthly Report</h3></div><div class="bd">
         <p class="small">Every student in the chosen class who <b>completed</b> (green card issued) during the month, with DOB, address, phone, driving hours and certificate number. Follows the DMV form exactly (DSMV 111 Rev 3/22).</p>
         <label class="f"><span>Month</span><input class="i" type="month" id="mon" value="${month}" style="max-width:220px"></label>
@@ -1172,12 +1222,6 @@ PAGES.documents = async (tab = 'students', sub) => {
         <div class="small mt muted" id="withc"></div></div></div></div>
       <div class="small muted mt">Both reports print on the DMV's own form (DSMV 99 and DSMV 111, Rev. 3/22), filled in for you. Print double-sided.</div>`;
     bindSel();
-    const m99 = dc.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.from('classes').update({ dsmv99_sent_at:new Date().toISOString() }).eq('id', c.id)); toast('Marked as sent'); route(); };
-    dc.querySelector('#p99').onclick = () => {
-      const noSex = studs.filter(x => !x.sex);
-      if (noSex.length && !confirm(`The DMV form asks for each student's sex (M/F). Not filled in yet for: ${noSex.map(x => x.first_name + ' ' + x.last_name).join(', ')}.\n\nPrint with that box blank? (Fill it in under Edit student.)`)) return;
-      print99({ c, sess, studs });
-    };
     const sel111 = dc.querySelector('#c111');
     const keepUrl = () => history.replaceState(null,'',`#/documents/state/${pickId||''}?m=${dc.querySelector('#mon').value}${c111?`&c=${c111}`:''}`);
     const showWith = async () => { const m = dc.querySelector('#mon').value; const a = m + '-01'; const b = addDays(m + '-28', 5).slice(0,7) + '-01';
@@ -1301,8 +1345,8 @@ const pdfAddr = (s) => [s.address, [s.city, [s.state, s.zip].filter(Boolean).joi
 const pdfPhone = (p) => { const d = String(p||'').replace(/\D/g,'').replace(/^1(?=\d{10}$)/,''); return d.length === 10 ? `(${d.slice(0,3)}) ${d.slice(3,6)}-${d.slice(6)}` : String(p||''); };
 const classEds = (c) => [c.instructor_id].concat((c.instructor_ids||[]).filter(x => x !== c.instructor_id)).filter(Boolean).map(staffName).join(', ');
 
-async function fillDmvForm({ file, title, per, rows, fill }) {
-  const w = window.open('', '_blank');   // opened during the click, so pop-up blockers allow it
+async function fillDmvForm({ file, title, per, rows, fill, mode = 'view' }) {
+  const w = mode === 'view' ? window.open('', '_blank') : null;   // opened during the click, so pop-up blockers allow it
   if (w) w.document.write(`<title>${esc(title)}</title><p style="font:16px system-ui;padding:24px">Preparing ${esc(title)}…</p>`);
   try {
     await loadScript('vendor/pdf-lib.min.js');
@@ -1327,19 +1371,21 @@ async function fillDmvForm({ file, title, per, rows, fill }) {
     if (docs.length > 1) { out = await PDFDocument.create(); for (const d of docs) (await out.copyPages(d, d.getPageIndices())).forEach(p => out.addPage(p)); }
     out.setTitle(title);
     const url = URL.createObjectURL(new Blob([await out.save()], { type:'application/pdf' }));
-    if (w && !w.closed) w.location.href = url;
-    else { const a = document.createElement('a'); a.href = url; a.download = title.replace(/[^\w\- ]+/g, '') + '.pdf'; document.body.appendChild(a); a.click(); a.remove(); }
+    if (mode === 'print') { const fr = document.createElement('iframe'); fr.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0'; fr.src = url; document.body.appendChild(fr);
+      fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { window.open(url, '_blank'); } setTimeout(() => fr.remove(), 60000); }; }
+    else if (w && !w.closed) w.location.href = url;
+    else { const a = document.createElement('a'); a.href = url; a.download = title.replace(/[^\w\- ]+/g, '') + '.pdf'; document.body.appendChild(a); a.click(); a.remove(); if (mode === 'download') toast('PDF downloaded — attach it to your email to the DMV'); }
     if (chunks.length > 1) toast(`${rows.length} students — the form holds ${per}, so ${chunks.length} copies are in the PDF.`);
   } catch (e) { console.error(e); if (w) w.close(); toast('Could not build the form: ' + friendly(e), true); }
 }
 
 // DSMV 99 (Rev. 3/22) — Driver Education Enrollee Report. 30 students per form: 10 on side 1, 20 on side 2.
-function print99({ c, sess, studs }) {
+function print99({ c, sess, studs, mode }) {
   const t = sess[0] ? `${fmtTime(sess[0].start_time)} - ${fmtTime(sess[0].end_time)}` : '';
   const dates = sess.map(x => new Date(x.date + 'T12:00').toLocaleDateString('en-US', { month:'numeric', day:'numeric' }));
   const cell = (i) => { const n = i < 10 ? i + 1 : i - 9, sfx = i >= 10 && i < 20 ? '_2' : '';
     return (k) => ({ name:'NAME OF STUDENT alphabetical Last First MIRow', dob:'DOBRow', sex:'SEX MFRow', addr:'ADDRESS Street City State Zip CodeRow', tel:'TELERow' })[k] + n + sfx; };
-  return fillDmvForm({ file:'dsmv99.pdf', title:`DSMV 99 - ${c.code}`, per:30, rows:studs, fill: ({ put, take, rows }) => {
+  return fillDmvForm({ file:'dsmv99.pdf', title:`DSMV 99 - ${c.code}`, per:30, rows:studs, mode, fill: ({ put, take, rows }) => {
     put('Approved Driving School Name', SCHOOL().name); put('Classroom Location', c.locations?.name); put('Classroom Address', c.locations?.address);
     put('Name of Driver Educators', classEds(c));
     put('Course Started', pdfDate(sess[0]?.date || c.start_date)); put('Course Completed', pdfDate(sess.length ? sess[sess.length-1].date : c.end_date));
@@ -1681,7 +1727,7 @@ PAGES.class = async (id, tab, sub, step) => {
       const age = x.dob ? Math.floor((Date.now() - new Date(x.dob + 'T12:00:00')) / 31557600000) : null;
       modal({ title: `Review — ${sname(x)}`, wide: true, submit: '✓ Matches their ID — confirm',
         body: `<div class="note"><div>Compare the <b>name</b> and <b>date of birth</b> with the student's birth certificate or ID. Fix anything with <b>Edit details</b>.</div></div>
-          <table class="t kv">${row('Name', [x.first_name, x.middle_name, x.last_name].filter(Boolean).join(' '))}${row('Date of birth', x.dob ? `${fmtD(x.dob)} (age ${age})` : '')}
+          <table class="t kv">${row('Name', [x.first_name, x.middle_name, x.last_name].filter(Boolean).join(' '))}${row('Sex', x.sex)}${row('Date of birth', x.dob ? `${fmtD(x.dob)} (age ${age})` : '')}
           ${row('Student cell', x.phone)}${row('Email', x.email)}${row('High school', x.high_school)}
           ${row('Home address', [x.address, x.city, [x.state, x.zip].filter(Boolean).join(' ')].filter(Boolean).join(', '))}${row('House color', x.house_color)}${row('Second address', x.address2)}
           ${row('Parent / guardian', x.parent_name)}${row('Parent cell', x.parent_phone)}${row('Parent email', x.parent_email)}${row('Texts OK', x.sms_consent ? 'Yes' : 'No')}${row('Additional info', x.notes)}
@@ -1960,7 +2006,7 @@ PAGES.class = async (id, tab, sub, step) => {
       <div class="card"><div class="hd"><h3>Enrollment rules</h3></div><div class="bd small">
         <p>• No enrollment after the course starts (Saf-C 3110.09).</p><p>• Students must be 15 yrs 9 mos by the first class, or turn 16 by the last (Saf-C 3110.01).</p><p>• A student who doesn't finish may resume within 6 months of their last class (Saf-C 3110.08(c)).</p></div></div></div>`;
     ct.querySelector('#p99').onclick = () => { location.hash = `#/documents/state/${id}`; };
-    const m99 = ct.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.from('classes').update({ dsmv99_sent_at:new Date().toISOString() }).eq('id', id)); toast('Marked as sent'); route(); };
+    const m99 = ct.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.rpc('set_dsmv99_sent', { p_class: id, p_sent: true })); toast('Marked as sent'); refreshCounts(); route(); };
   }
 };
 
