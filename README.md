@@ -53,6 +53,13 @@ A new school starts in **demo mode** (`settings.demo_mode = true`), so the app c
 - Each class has `classes.curriculum_version_id`. Units (`curriculum_units`) share one seq space, so `chapter_marks.outline_seq` and `grade_items.outline_seq` keep working. The old `course_outline` rows are version 1 of "Original course outline"; existing classes and spreadsheet imports stay on it.
 - Once a class has attendance or grades, its curriculum can't change. Make-up suggestions only list classes on the same curriculum version.
 
+## Class schedule (0020)
+
+- New classes follow the school's textbook outline by default (603's Chapter Due Dates sheet: Class 2 = Ch 2, Class 3 = Ch 1 & 3 … Class 14 = Ch 18, Class 15 = Final). "Standard 15-class" stays available in the class form and the curriculum builder.
+- **Settings → No-class dates** lists holiday breaks. The New class form and a class's "Generate classes" skip them, and the weeks don't count the break. 603's file sets Dec 24 – Jan 4.
+- The New class form defaults to Tue / Wed / Thu. With 603's break, a class starting Tue Dec 8 2026 ends Tue Jan 19 2027, the same as the sheet.
+- Students see a **Reading due dates** list (class #, chapters, due date) on their home screen, and teachers see what to assign for the next class on class night.
+
 ## Records
 
 - Graduated students' records lock when the green card is issued. An Admin can open a 30-minute correction window with a written reason; it is logged.
