@@ -2181,8 +2181,15 @@ async function threadView(el, key, note) {
   q = key.student_id ? q.eq('student_id', key.student_id) : q.is('student_id', null).or(`and(sender_id.eq.${S.profile.id},recipient_id.eq.${key.recipient_id}),and(sender_id.eq.${key.recipient_id},recipient_id.eq.${S.profile.id})`);
   const msgs = must(await q);
   const ids = [...new Set(msgs.map(m => m.sender_id))]; const names = ids.length ? Object.fromEntries((must(await sb.rpc('sender_names', { ids }))).map(r => [r.id, r])) : {};
-  el.innerHTML = `<div class="card">${note?`<div class="hd small muted">${note}</div>`:''}<div class="thread" id="th">${msgs.length ? msgs.map(m => `<div class="msg ${m.sender_id===S.profile.id?'mine':''}"><div class="who">${esc(names[m.sender_id]?.full_name||'')} · ${ROLE_LABEL[names[m.sender_id]?.role]||''} · ${fmtDT(m.created_at)}</div><div style="white-space:pre-wrap">${esc(m.body)}</div></div>`).join('') : '<div class="empty">No messages yet.</div>'}</div>
-    <div class="composer"><textarea class="i" id="mb" placeholder="Write a message…"></textarea><button class="btn p" id="ms">${ic('send')}</button></div></div>`;
+  // iPhone-style: my messages on the right (blue), everyone else on the left (grey); name shown when the sender changes, time when there's a gap
+  const bubbles = msgs.map((m, k) => { const mine = m.sender_id === S.profile.id, prev = msgs[k-1], next = msgs[k+1];
+    const gap = !prev || (new Date(m.created_at) - new Date(prev.created_at)) > 3600000;
+    const first = gap || prev.sender_id !== m.sender_id, last = !next || next.sender_id !== m.sender_id || (new Date(next.created_at) - new Date(m.created_at)) > 3600000;
+    const nm = names[m.sender_id]; const who = nm ? `${nm.full_name}${!mine && nm.role && nm.role !== 'student' ? ' · ' + (ROLE_LABEL[nm.role] || '') : ''}` : '';
+    return `${gap ? `<div class="im-time">${fmtDT(m.created_at)}</div>` : ''}${first && !mine ? `<div class="im-who">${esc(who)}</div>` : ''}<div class="im ${mine ? 'me' : 'them'} ${last ? 'tail' : ''}" title="${esc(fmtDT(m.created_at))}">${esc(m.body)}</div>`; }).join('');
+  el.innerHTML = `<div class="card im-card">${note?`<div class="hd small muted">${note}</div>`:''}<div class="thread im-thread" id="th">${msgs.length ? bubbles : '<div class="empty">No messages yet.</div>'}</div>
+    <div class="composer im-compose"><textarea class="i" id="mb" rows="1" placeholder="Message"></textarea><button class="btn p" id="ms" aria-label="Send">${ic('send')}</button></div></div>`;
+  const mb = el.querySelector('#mb'); mb.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); el.querySelector('#ms').click(); } });
   const th = el.querySelector('#th'); th.scrollTop = th.scrollHeight;
   el.querySelector('#ms').onclick = async () => { const body = el.querySelector('#mb').value.trim(); if (!body) return;
     try { must(await sb.from('messages').insert({ ...key, body, sender_id:S.profile.id })); route(); } catch(e) { toast(friendly(e), true); } };
