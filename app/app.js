@@ -355,12 +355,15 @@ async function renderIntake(token) {
       i++; draw(); };
     setTimeout(() => f.querySelector('input,textarea,select')?.focus(), 50);
   };
+  const NEED = { name:['first_name','last_name'], sex:['sex'], dob:['dob'], phone:['phone'], email:['email'], school:['high_school'], address:['address','city','zip'], color:['house_color'], parent:['parent_name','parent_phone'], policy:['policy_name','agree_policy'] };
   const review = () => {
+    const gap = STEPS.findIndex(st => (NEED[st.id] || []).some(k => !A[k]));
+    if (gap >= 0) { i = gap; draw(); const e = box.querySelector('#err'); if (e) e.textContent = 'One more question before you can submit.'; return; }
     const sec = (step, rows) => `<div class="ik-rev"><div class="row"><b>${STEPS[step].title.replace(/\?$/, '')}</b><span class="sp"></span><button type="button" class="btn sm g" data-go="${step}">Edit</button></div>${rows.filter(r => r[1]).map(([l, v]) => `<div class="ik-rv"><span>${l}</span><b>${esc(v)}</b></div>`).join('')}</div>`;
     box.innerHTML = `${head(STEPS.length)}<h2>Check everything carefully</h2><p class="ik-hint">This information goes on your state driver education records. Tap <b>Edit</b> to fix anything.</p>
       ${sec(0, [['Name', [A.first_name, A.middle_name, A.last_name].filter(Boolean).join(' ')]])}${sec(1, [['Sex', A.sex === 'M' ? 'Male' : A.sex === 'F' ? 'Female' : '']])}${sec(2, [['Born', A.dob ? fmtD(A.dob) : ''], ['Age', (() => { const a = ageOf(A.dob); return a ? `${a.y} years, ${a.m} months` : ''; })()]])}
       ${sec(3, [['Cell', A.phone]])}${sec(4, [['Email', A.email]])}${sec(5, [['High school', A.high_school]])}${sec(6, [['Address', `${A.address}, ${A.city}, ${A.state || 'NH'} ${A.zip}`]])}${sec(7, [['House color', A.house_color]])}
-      ${A.address2 ? sec(8, [['Second address', A.address2]]) : ''}${sec(9, [['Name', A.parent_name], ['Cell', A.parent_phone], ['Email', A.parent_email]])}${A.notes ? sec(10, [['Notes', A.notes]]) : ''}${sec(11, [['Signed', A.policy_name]])}
+      ${A.address2 ? sec(8, [['Second address', A.address2]]) : ''}${sec(9, [['Name', A.parent_name], ['Cell', A.parent_phone], ['Email', A.parent_email]])}${sec(10, [['Notes', A.notes], ['Texts OK', A.sms_consent ? 'Yes — student and parent' : 'No (no drive reminders by text)']])}${sec(11, [['Signed', A.policy_name]])}
       <label class="ik-chk big"><input type="checkbox" id="ok"> <span><b>Everything above is correct.</b></span></label><div class="ik-err" id="err"></div>
       <div class="ik-nav"><button type="button" class="btn" id="bk">Back</button><button class="btn p ik-next" id="go">Submit my information</button></div>`;
     box.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { i = Number(b.dataset.go); draw(); });
