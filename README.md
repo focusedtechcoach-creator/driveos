@@ -98,3 +98,11 @@ The developer login has a **Square card payments** card at the top of Settings. 
 - The app lays out all 15 class dates from the first class. Tap any date for **no class** and the schedule moves one meeting day later; the class keeps those dates ("No class 2/2") and shows them in its meeting line.
 - The code is generated the way 603 writes it: MMDD . year digit + location code + program suffix (0104.7N, 0105.7Ex, 1220.6PS, 0123.7DW, 0621.7NSUM). Location codes: N, Ex, P, D, E (Epping).
 - Settings → School holidays is a reminder only: dates in a break are outlined when creating a class.
+
+## Opening day form (0027)
+
+- Each class has a private form link (`#/intake/<token>`). On the class's **Day one** tab: **Show QR code** (full screen for the projector), **Text the form** (type cell numbers; texts go from the school's GHL number), **Copy link**.
+- Students fill in their own information one question per screen (name, birth date, cell, personal email, high school, address with town/ZIP, house color, second address, parent/guardian, notes, text consent) and e-sign the **electronic device policy**. A review screen must be confirmed before submitting. The class is set by the link.
+- A submission creates the student in that class (or updates them if the same name + birth date is already there), queues the student + parent login texts, and marks the record **Needs review**. The teacher taps **Review** when photographing the student's ID/birth certificate and confirms the name and date of birth.
+- The link works from 14 days before the first class to 7 days after (always in demo mode), with flood limits.
+- **Incomplete documents** bubble: students, parents and staff tap it to see exactly what's missing. The e-signed device policy counts as received.
