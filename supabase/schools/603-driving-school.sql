@@ -8,7 +8,7 @@ insert into settings(key, value) values
 on conflict (key) do update set value = excluded.value, updated_at = now();
 insert into locations(name, code, address) values
  ('Portsmouth','P','2456 Lafayette Road Unit 10, Portsmouth, NH 03801'), ('Dover','D','66 Third Street Suite 103, Dover, NH 03820'),
- ('Epping','EP','629 Calef Highway Unit 4, Epping, NH 03042'), ('Exeter','E','92 Portsmouth Avenue Unit 8, Exeter, NH 03833'),
+ ('Epping','E','629 Calef Highway Unit 4, Epping, NH 03042'), ('Exeter','Ex','92 Portsmouth Avenue Unit 8, Exeter, NH 03833'),
  ('North Hampton','N','200 Lafayette Road Unit 1, North Hampton, NH 03862');
 
 -- School documents (0021): generic classroom documents every student and parent sees under Documents.

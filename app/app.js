@@ -1345,6 +1345,14 @@ PAGES.classes = async () => {
   const tbl = (list) => list.length ? `<table class="t stack"><thead><tr><th>Class</th><th>Location</th><th class="hide-m">Instructor</th><th>Dates</th><th>Students</th></tr></thead><tbody>${list.map(c => `<tr class="click" onclick="location.hash='#/class/${c.id}'"><td class="b">${esc(c.code)}<div class="small muted">${esc(progName(c.course_type))}</div></td><td>${esc(c.locations?.name||'')}</td><td class="hide-m">${esc(staffName(c.instructor_id))}</td><td class="small">${fmtD(c.start_date)} – ${fmtD(c.end_date)}<div class="muted">${esc(c.meets||'')}</div></td><td>${c.students?.[0]?.count||0} / ${c.capacity}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">None</div>';
   pg.innerHTML = (teacherView() ? `<div class="seg mb"><a href="#/classes" class="${showAll?'':'on'}">My classes</a><a href="#/classes?all=1" class="${showAll?'on':''}">All classes</a></div>` : '') + ['active','upcoming','completed'].map(k => `<div class="card mb"><div class="hd"><h3>${k[0].toUpperCase()+k.slice(1)}</h3><span class="badge">${grp[k].length}</span></div><div class="bd np tw">${tbl(grp[k])}</div></div>`).join('');
 };
+// Program defaults mirror 603's registration listings: days, times and the code suffix (0104.7N, 1220.6PS, 0123.7DW, 0621.7NSUM)
+const PROGRAM_DEFAULTS = { weeknight:{ suffix:'', days:[2,3,4], start:'18:00', end:'20:00' }, sunday:{ suffix:'S', days:[0], start:'17:00', end:'19:00' },
+  weekend:{ suffix:'W', days:[6,0], start:'08:00', end:'10:00' }, summer:{ suffix:'SUM', days:[2,3,4], start:'08:00', end:'10:00' }, accelerated:{ suffix:'', days:[2,3,4], start:'18:00', end:'20:00' } };
+const progDef = (k) => { const p = PROGRAMS().find(x => x.key === k) || {}; const d = PROGRAM_DEFAULTS[k] || PROGRAM_DEFAULTS.weeknight;
+  return { suffix: p.suffix ?? d.suffix, days: Array.isArray(p.days) && p.days.length ? p.days : d.days, start: p.start || d.start, end: p.end || d.end }; };
+// 603 class code: MMDD . last digit of the year + location code + program suffix
+const classCode = (start, loc, prog) => start ? `${start.slice(5,7)}${start.slice(8,10)}.${start.slice(3,4)}${loc?.code || (loc?.name||'').charAt(0).toUpperCase()}${progDef(prog).suffix}` : '';
+const mdShort = (d) => `${Number(d.slice(5,7))}/${Number(d.slice(8,10))}`;
 async function classForm(c) {
   c = c || {};
   await loadOutline(true);
@@ -1355,55 +1363,59 @@ async function classForm(c) {
   const isNew = !c.id;
   const t12 = (t) => { const [h, m] = t.split(':').map(Number); return `${((h + 11) % 12) + 1}${m ? ':' + String(m).padStart(2, '0') : ''}`; };
   const ampm = (t) => Number(t.split(':')[0]) >= 12 ? 'PM' : 'AM';
-  // the class nights (one per class in the curriculum) for a start date, number of weeks and weekdays
-  let NC = verClassCount(c.curriculum_version_id || newClassVer()) || 15;
-  // Holiday breaks (Settings → No-class dates) are skipped and don't count toward the weeks.
-  const plan = (start, weeks, days) => { const out = []; out.skipped = []; if (!start || !days.length) return out;
-    let limit = weeks * 7;
-    for (let k = 0; k < limit && k < weeks * 7 + 120 && out.length < NC; k++) { const d = addDays(start, k), off = noClassOn(d);
-      if (off) { limit++; if (days.includes(new Date(d + 'T12:00:00').getDay()) && !out.skipped.includes(off)) out.skipped.push(off); continue; }
-      if (days.includes(new Date(d + 'T12:00:00').getDay())) out.push(d); } return out; };
-  const top = `<div class="fr">${inp('code','Class code', c.code||'', 'text','required placeholder="e.g. 1116.6P"')}${sel('location_id','Classroom', S.locations.filter(l=>l.active).map(l=>[l.id,l.name]), c.location_id)}</div>
-      <div class="fr">${sel('instructor_id','Classroom instructor', instrs.map(p=>[p.id,p.full_name]), c.instructor_id || (teacherView() ? S.profile.id : ''))}${sel('course_type','Program', PROGRAMS().map(p => [p.key, p.name]).concat(c.course_type && !PROGRAMS().some(p => p.key === c.course_type) ? [[c.course_type, progName(c.course_type)]] : []), c.course_type)}</div>`;
+  const NC = verClassCount(c.curriculum_version_id || newClassVer()) || 15;
+  // Every meeting day from the first class until NC classes are scheduled; days the office taps off are skipped and the schedule runs one day longer.
+  const plan = (start, days, off) => { const all = [], dates = []; if (!start || !days.length) return { all, dates };
+    for (let k = 0; dates.length < NC && k < 500; k++) { const d = addDays(start, k); if (!days.includes(new Date(d + 'T12:00:00').getDay())) continue;
+      all.push(d); if (!off.has(d)) dates.push(d); } return { all, dates }; };
+  const dayList = (dd) => dd.slice().sort((a,b)=>((a+6)%7)-((b+6)%7)).map(n => DAYS.find(x=>x[0]===n)[1]);
+  const meetsText = (dd, st, en, offs) => `${dayList(dd).join(' / ')} · ${t12(st)}–${t12(en)} ${ampm(en)}${offs.length ? ` · No class ${offs.map(mdShort).join(', ')}` : ''}`;
+  const defProg = c.course_type || 'weeknight', pd = progDef(defProg);
+  const top = `<div class="fr">${sel('course_type','Program', PROGRAMS().map(p => [p.key, `${p.name}${p.price ? ' · $' + p.price : ''}`]).concat(c.course_type && !PROGRAMS().some(p => p.key === c.course_type) ? [[c.course_type, progName(c.course_type)]] : []), defProg)}${sel('location_id','Classroom', S.locations.filter(l=>l.active).map(l=>[l.id,l.name]), c.location_id)}</div>
+      <div class="fr">${inp('code','Class code', c.code||'', 'text','required placeholder="e.g. 0104.7N"')}${sel('instructor_id','Classroom instructor', instrs.map(p=>[p.id,p.full_name]), c.instructor_id || (teacherView() ? S.profile.id : ''))}</div>`;
   const when = isNew ? `
-      <div class="fr3">${inp('start_date','First class', '', 'date','required')}${sel('weeks','Runs for', [5,6,7,8,9,10,12].map(n => [n, n + ' weeks']), 5)}${inp('capacity','Capacity', 30, 'number','min="1" max="30"')}</div>
-      <div class="f"><span>Meets on</span><div class="daypick">${DAYS.map(([n,l]) => `<button type="button" class="day ${[2,3,4].includes(n)?'on':''}" data-d="${n}">${l}</button>`).join('')}</div></div>
-      <div class="fr">${inp('start_time','Starts', '18:00', 'time','required step="900"')}${inp('end_time','Ends', '20:00', 'time','required step="900"')}</div>
+      <div class="fr">${inp('start_date','First class', '', 'date','required')}${inp('capacity','Capacity', 30, 'number','min="1" max="30"')}</div>
+      <div class="f"><span>Meets on</span><div class="daypick">${DAYS.map(([n,l]) => `<button type="button" class="day ${pd.days.includes(n)?'on':''}" data-d="${n}">${l}</button>`).join('')}</div></div>
+      <div class="fr">${inp('start_time','Starts', pd.start, 'time','required step="900"')}${inp('end_time','Ends', pd.end, 'time','required step="900"')}</div>
       <div class="plan" id="plan"></div>`
     : `<div class="fr3">${inp('start_date','Start date', c.start_date||'', 'date','required')}${inp('end_date','End date', c.end_date||'', 'date','required')}${inp('capacity','Capacity', c.capacity||30, 'number','min="1" max="30"')}</div>
       ${inp('meets','Meets', c.meets||'', 'text','placeholder="Tue / Wed / Thu · 6–8 PM"')}<div class="small muted">To move class nights, use the class's Schedule tab.</div>`;
   modal({ title: isNew ? 'New class' : 'Edit class', wide:true,
     body: top + when + `
       <div class="f"><span>Teaching team (can take attendance & grades)</span><div class="chipsel">${instrs.map(p=>`<label class="cs"><input type="checkbox" name="team_${p.id}" ${(c.instructor_ids||[]).includes(p.id)?'checked':''}><span>${esc(p.full_name)}</span></label>`).join('')}</div></div>
-      ${curOpts.length ? sel('curriculum_version_id','Curriculum', curOpts, c.curriculum_version_id || newClassVer()) + `<div class="small muted mb">${c.id ? 'Can only be changed before any attendance or grades are recorded.' : 'Sets the class nights, chapters and quizzes for this class.'}</div>` : ''}
+      ${curOpts.length > 1 ? sel('curriculum_version_id','Curriculum', curOpts, c.curriculum_version_id || newClassVer()) : ''}
       ${c.id ? sel('status','Status', [['upcoming','Upcoming'],['active','Active'],['completed','Completed']], c.status) : ''}`,
     onOpen: (f) => { if (!isNew) return;
-      const q = (n) => f.querySelector(`[name=${n}]`), codeIn = q('code'); let codeAuto = true;
+      const q = (n) => f.querySelector(`[name=${n}]`), codeIn = q('code'); let codeAuto = true; const off = new Set();
       codeIn.addEventListener('input', () => codeAuto = false);
       const days = () => [...f.querySelectorAll('.day.on')].map(b => Number(b.dataset.d));
       const draw = () => {
-        const st = q('start_date').value, wk = Number(q('weeks').value), dd = days(), dates = plan(st, wk, dd);
+        const st = q('start_date').value, dd = days(), { all, dates } = plan(st, dd, off);
         const len = sessMin({ start_time: q('start_time').value, end_time: q('end_time').value }), cap = Number(q('capacity').value) || 30;
-        const span = dates.length ? Math.ceil((new Date(dates[dates.length-1]) - new Date(dates[0])) / 86400000 / 7 + 0.01) : 0, need = cap > 17 ? 6 : 5;
+        const span = dates.length ? Math.ceil((new Date(dates[dates.length-1]) - new Date(dates[0])) / 86400000 / 7 + 0.01) : 0;
         const bad = [], warn = [];
+        if (codeAuto) codeIn.value = classCode(st, S.locations.find(l => l.id === q('location_id').value), q('course_type').value);
         if (!st) { f.querySelector('#plan').innerHTML = '<span class="muted">Pick the first class date.</span>'; return; }
-        if (st && noClassOn(st)) warn.push(`The first class date is in ${noClassOn(st).label || 'a no-class break'}.`);
-        if (st && dd.length && !dd.includes(new Date(st + 'T12:00:00').getDay())) warn.push('The first class date isn\'t one of the meeting days.');
+        if (dd.length && !dd.includes(new Date(st + 'T12:00:00').getDay())) warn.push('The first class date isn\'t one of the meeting days.');
         if (!dd.length) bad.push('Pick at least one day.');
-        else if (dates.length < 15) bad.push(`Only ${dates.length} class nights fit in ${wk} weeks — add a day or more weeks.`);
         if (len <= 0 || len > 120) bad.push('Each class must be 2 hours or less (NH limit).');
         if (dd.length * Math.min(len, 120) > 360) bad.push('That\'s more than 6 classroom hours a week (NH limit) — pick fewer days.');
-        if (dates.length >= 15 && span < 5) bad.push('NH requires the course to run at least 5 weeks — choose fewer days per week.');
-        else if (dates.length >= 15 && span < 6 && cap > 17) warn.push('Heads-up: if more than 17 students enroll, NH requires 6 weeks.');
+        if (dates.length >= NC && span < 5) bad.push('NH requires the course to run at least 5 weeks — choose fewer days per week.');
+        else if (dates.length >= NC && span < 6 && cap > 17) warn.push('Heads-up: if more than 17 students enroll, NH requires 6 weeks.');
+        const offs = all.filter(d => off.has(d));
         f.querySelector('#plan').innerHTML = bad.length ? bad.map(b => `<div class="red">✕ ${b}</div>`).join('') :
-          `<b>${NC} classes</b> · ${dd.sort((a,b)=>((a+6)%7)-((b+6)%7)).map(n => DAYS.find(x=>x[0]===n)[1]).join(', ')} · ${t12(q('start_time').value)}–${t12(q('end_time').value)} ${ampm(q('end_time').value)} · ends <b>${fmtDs(dates[dates.length-1])}</b> (${span} weeks)${dates.skipped.length ? `<div class="small muted">No class ${dates.skipped.map(r => `${esc(r.label || 'break')} (${fmtRange(r)})`).join(', ')}</div>` : ''}${warn.map(w => `<div class="amber small">${w}</div>`).join('')}`;
-        if (codeAuto && st) { const loc = S.locations.find(l => l.id === q('location_id').value); const h = Number((q('start_time').value || '18').split(':')[0]);
-          codeIn.value = `${st.slice(5,7)}${st.slice(8,10)}.${((h + 11) % 12) + 1}${(loc?.name || '').charAt(0).toUpperCase()}`; }
+          `<div><b>${NC} classes</b> · ${fmtDs(dates[0])} – <b>${fmtDs(dates[dates.length-1])}</b> (${span} weeks) · ${esc(meetsText(dd, q('start_time').value, q('end_time').value, offs))}</div>
+           <div class="small muted mt">Tap a date to mark <b>no class</b> that day — the schedule moves one day later. Use this to match the dates on the registration listing.</div>
+           <div class="cdates">${all.map(d => { const n = dates.indexOf(d) + 1, hol = noClassOn(d); return `<button type="button" class="cdate ${off.has(d)?'off':''} ${hol && !off.has(d)?'hol':''}" data-dt="${d}" title="${hol ? esc(hol.label || 'School holiday') : ''}"><small>${off.has(d) ? 'No class' : '#' + n}</small>${fmtDs(d)}</button>`; }).join('')}</div>
+           ${all.some(d => noClassOn(d) && !off.has(d)) ? '<div class="small amber mt">Dates outlined in amber fall in a school holiday from Settings. Tap them if there\'s no class.</div>' : ''}${warn.map(w => `<div class="amber small">${w}</div>`).join('')}`;
+        f.querySelectorAll('.cdate').forEach(b => b.onclick = () => { const d = b.dataset.dt; off.has(d) ? off.delete(d) : off.add(d); draw(); });
       };
+      q('course_type').addEventListener('change', () => { const p = progDef(q('course_type').value);
+        f.querySelectorAll('.day').forEach(b => b.classList.toggle('on', p.days.includes(Number(b.dataset.d)))); q('start_time').value = p.start; q('end_time').value = p.end; draw(); });
       f.querySelectorAll('.day').forEach(b => b.onclick = () => { b.classList.toggle('on'); draw(); });
-      ['start_date','weeks','start_time','end_time','capacity','location_id'].forEach(n => q(n).addEventListener('input', draw));
-      ['weeks','location_id'].forEach(n => q(n).addEventListener('change', draw));
-      f._days = days; f._plan = plan; draw(); },
+      ['start_date','start_time','end_time','capacity'].forEach(n => q(n).addEventListener('input', draw));
+      q('location_id').addEventListener('change', draw);
+      f._off = off; draw(); },
     onSubmit: async (d, f) => {
       const team = instrs.filter(p => d['team_'+p.id]).map(p => p.id);
       if (!isNew) {
@@ -1415,22 +1427,21 @@ async function classForm(c) {
         must(await sb.from('classes').update(row).eq('id', c.id)); toast('Class saved'); route(); return;
       }
       const form = document.querySelector('#modal-root form') || document;
-      const dd = [...form.querySelectorAll('.day.on')].map(b => Number(b.dataset.d));
-      const dates = plan(d.start_date, Number(d.weeks), dd);
+      const dd = [...form.querySelectorAll('.day.on')].map(b => Number(b.dataset.d)), off = form._off || new Set();
+      const { all, dates } = plan(d.start_date, dd, off), offs = all.filter(x => off.has(x));
       const len = sessMin({ start_time: d.start_time, end_time: d.end_time });
       if (!dd.length) throw new Error('Pick the days the class meets.');
-      if (dates.length < NC) throw new Error(`Only ${dates.length} class nights fit in ${d.weeks} weeks — add a day or more weeks.`);
+      if (dates.length < NC) throw new Error('Pick the first class date.');
       if (len <= 0 || len > 120) throw new Error('Each class must be 2 hours or less.');
       if (dd.length * len > 360) throw new Error('More than 6 classroom hours a week isn\'t allowed in NH.');
       const span = Math.ceil((new Date(dates[NC-1]) - new Date(dates[0])) / 86400000 / 7 + 0.01);
       if (span < 5) throw new Error('NH requires the course to run at least 5 weeks — pick fewer days per week.');
-      const dayNames = dd.sort((a,b)=>((a+6)%7)-((b+6)%7)).map(n => DAYS.find(x=>x[0]===n)[1]).join(' / ');
-      const row = { code:d.code, location_id:d.location_id, instructor_id:d.instructor_id, course_type:d.course_type, start_date:dates[0], end_date:dates[NC-1], curriculum_version_id: d.curriculum_version_id || null,
-        capacity:Number(d.capacity)||30, meets:`${dayNames} · ${t12(d.start_time)}–${t12(d.end_time)} ${ampm(d.end_time)}`, instructor_ids: team, status:'upcoming' };
+      const row = { code:d.code, location_id:d.location_id, instructor_id:d.instructor_id, course_type:d.course_type, start_date:dates[0], end_date:dates[NC-1], curriculum_version_id: d.curriculum_version_id || newClassVer() || null,
+        capacity:Number(d.capacity)||30, meets: meetsText(dd, d.start_time, d.end_time, offs), no_class_dates: offs, instructor_ids: team, status:'upcoming' };
       const r = must(await sb.from('classes').insert(row).select().single());
       CLASS_VER[r.id] = r.curriculum_version_id;
       must(await sb.from('class_sessions').insert(dates.map((dt, k) => ({ class_id:r.id, class_no:k+1, session_no:k+1, date:dt, start_time:d.start_time, end_time:d.end_time, topic:`Class ${k+1} · ${classChapters(k+1, r.id)}` }))));
-      toast(`Class ${d.code} created with ${NC} class nights`); location.hash = `#/class/${r.id}/dayone`;
+      toast(`Class ${d.code} created with ${NC} classes`); location.hash = `#/class/${r.id}/dayone`;
     } });
 }
 
@@ -1666,7 +1677,7 @@ PAGES.class = async (id, tab, sub, step) => {
     ct.querySelectorAll('[data-es]').forEach(b => b.onclick = () => sessForm(sessions.find(x => x.id === b.dataset.es)));
     if (isMgr()) {
       ct.querySelector('#ads').onclick = () => sessForm();
-      ct.querySelector('#gen').onclick = () => modal({ title:`Generate Classes 1–${NC}`, body:`<p class="small muted">Creates any missing classes (1–${NC}) in this class’s curriculum order, on the weekdays you pick, starting from the first date, skipping no-class dates${NO_CLASS().length ? ` (${NO_CLASS().map(r => esc(r.label || fmtRange(r))).join(', ')})` : ''}. NH limits: 2 hrs/day, 6 hrs/week.</p>
+      ct.querySelector('#gen').onclick = () => modal({ title:`Generate Classes 1–${NC}`, body:`<p class="small muted">Creates any missing classes (1–${NC}) in this class’s curriculum order, on the weekdays you pick, starting from the first date, skipping this class's no-class dates${(c.no_class_dates||[]).length ? ` (${c.no_class_dates.map(mdShort).join(', ')})` : ''}. NH limits: 2 hrs/day, 6 hrs/week.</p>
         <div class="fr">${inp('from','First class date', c.start_date||'', 'date','required')}<div></div></div>
         <div class="row mb">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d,i)=>`<label class="chk"><input type="checkbox" name="d${i}" ${[2,3,4].includes(i)?'checked':''}> ${d}</label>`).join('')}</div>
         <div class="fr">${inp('start_time','Start', '18:00', 'time')}${inp('end_time','End', '20:00', 'time')}</div>
@@ -1677,7 +1688,7 @@ PAGES.class = async (id, tab, sub, step) => {
           if (!missing.length) throw new Error(`All ${NC} classes already exist.`);
           const taken = new Set(sessions.map(x => x.date)); let cur = d.from, rows = [], i = 0;
           while (i < missing.length && rows.length < 40 && cur < addDays(d.from, 400)) { const wd = new Date(cur+'T12:00:00').getDay();
-            if (days.includes(wd) && !taken.has(cur) && !noClassOn(cur)) { const n = missing[i++]; rows.push({ class_id:id, class_no:n, session_no:n, date:cur, start_time:d.start_time, end_time:d.end_time, topic:`Class ${n} · ${classChapters(n, id)}` }); }
+            if (days.includes(wd) && !taken.has(cur) && !(c.no_class_dates||[]).includes(cur)) { const n = missing[i++]; rows.push({ class_id:id, class_no:n, session_no:n, date:cur, start_time:d.start_time, end_time:d.end_time, topic:`Class ${n} · ${classChapters(n, id)}` }); }
             cur = addDays(cur,1); }
           must(await sb.from('class_sessions').insert(rows)); toast(`${rows.length} classes created`); route(); } });
     }
@@ -2417,7 +2428,7 @@ PAGES.settings = async () => {
     <div class="card mt"><div class="hd"><h3>Drive log lists</h3><span class="small muted">One item per line — these fill the drop-downs instructors use after a drive</span></div><div class="bd"><form id="lf"><div class="grid g2">
       ${[['lesson_topics','Topics covered'],['areas_need_work','Areas that need work'],['instructor_ratings','Ratings'],['misc_activities','Misc. activities']].map(([k,l]) => txt(k, l, LIST(k).join('\n'), 'rows="7"')).join('')}</div>
       ${isAdmin()?'<button class="btn p">Save lists</button>':''}</form></div></div>
-    <div class="card mt"><div class="hd"><h3>No-class dates</h3><span class="small muted">Holiday breaks. New class schedules skip these days and pick up after.</span></div><div class="bd"><form id="ncf">
+    <div class="card mt"><div class="hd"><h3>School holidays</h3><span class="small muted">Reminders only. When you create a class, dates in these breaks are outlined so you can tap them off. Each class keeps its own no-class dates.</span></div><div class="bd"><form id="ncf">
       ${txt('no_class', 'One per line: a date or a range, then a name (e.g. <code>2026-12-24 to 2027-01-04 Holiday break</code>)', NO_CLASS().map(r => `${r.from}${r.to && r.to !== r.from ? ' to ' + r.to : ''} ${r.label || ''}`.trim()).join('\n'), 'rows="4"')}
       <div class="small muted mb">Changing this doesn't move classes that are already scheduled — use a class's Schedule tab for those.</div>
       ${isAdmin()?'<button class="btn p">Save no-class dates</button>':''}</form></div></div>

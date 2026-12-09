@@ -91,3 +91,10 @@ The developer login has a **Square card payments** card at the top of Settings. 
 - **Study** (students): one card per class night in their class's order, all open. Each card has the manual pages to read (links open the PDF at that page), key points, practice questions (tap to reveal, self-scored, best score saved), "Mark as studied", and a "Missed — essay due" flag. Class 15 is a 40-question practice test that stops after 8 missed, like the DMV test.
 - **Question bank**: teachers approve the drafted answers to the manual's 100 questions. Students only see approved questions. Staff preview what students see under Curriculum → Student study guide.
 - The manual PDF is `app/docs/nh-drivers-manual.pdf` (manual page 1 = PDF page 7).
+
+## Class schedules (0024)
+
+- New classes mirror 603's registration listings. Pick the **program** and the days and times fill in (Weeknight Tue/Wed/Thu 6–8 PM, Sunday 5–7 PM, Weekend Sat/Sun 8–10 AM, Summer Tue/Wed/Thu 8–10 AM), then adjust for the location (e.g. North Hampton Mon/Tue/Wed, afternoons 4–6).
+- The app lays out all 15 class dates from the first class. Tap any date for **no class** and the schedule moves one meeting day later; the class keeps those dates ("No class 2/2") and shows them in its meeting line.
+- The code is generated the way 603 writes it: MMDD . year digit + location code + program suffix (0104.7N, 0105.7Ex, 1220.6PS, 0123.7DW, 0621.7NSUM). Location codes: N, Ex, P, D, E (Epping).
+- Settings → School holidays is a reminder only: dates in a break are outlined when creating a class.
