@@ -2998,7 +2998,7 @@ PAGES.request = async () => {
 };
 async function portalMessages() {
   const pg = portalShell('Messages'); const s = S.curStudent; if (!s) return noStudent(pg);
-  await threadView(pg, { student_id: s.id }, 'Messages go to your instructor and the office. Parents see this conversation too.');
+  await threadView(pg, { student_id: s.id }, 'Messages go to your instructor and the office. This conversation is just between you and the school — parents don\'t see it.');
 }
 /* ---------- records library (Admin): every class and student file, kept 5 years ---------- */
 async function studentPacket(st) {
