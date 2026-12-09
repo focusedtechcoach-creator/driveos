@@ -355,7 +355,7 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') { RECOVERY =
 function navItems() {
   const r = S.profile.role;
   if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];
-  if (!isStaff()) return [['home','Home','home'],['study','Study','book'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']];   // students never see payments
+  if (!isStaff()) return [['home','Home','home']].concat((S.myStudents||[]).some(x => x.kind === 'driver_ed') ? [['study','Study','book']] : []).concat([['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']]);   // students never see payments
   const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book'],['slots','Open spots','plus']];
   items.push(['payments','Payments','card']);
   if (isMgr()) items.push(['records','Records','archive']);
@@ -2777,7 +2777,7 @@ function practice(el, qs, { title, stopAfter, onDone }) {
     onDone && onDone(right, n); };
   const draw = () => { if (i >= total) return end(false); const q = qs[i];
     el.innerHTML = `<div class="quiz"><div class="row"><div class="quiz-h">${esc(title)}</div><span class="sp"></span><span class="small muted">${i+1} of ${total} · ${right} right${stopAfter ? ` · ${wrong} missed (test ends at ${stopAfter})` : ''}</span></div>
-      <div class="quiz-q">${esc(q.prompt)}</div><div class="quiz-a" hidden><div class="small muted">Answer</div><b>${esc(q.answer)}</b><div class="small mt"><a href="${manualHref(q.section_id)}" target="_blank">Read it in the manual (section ${esc(q.section_id)})</a></div></div>
+      <div class="quiz-q">${esc(q.prompt)}</div><div class="quiz-a" hidden><div class="small muted">Answer${q.answer_status && q.answer_status !== 'reviewed' ? ' <span class="badge amber">Draft — waiting for teacher approval (demo only)</span>' : ''}</div><b>${esc(q.answer)}</b><div class="small mt"><a href="${manualHref(q.section_id)}" target="_blank">Read it in the manual (section ${esc(q.section_id)})</a></div></div>
       <div class="row mt" style="gap:8px"><button class="btn p" data-show>Show answer</button><button class="btn" data-r hidden>✓ I got it</button><button class="btn" data-w hidden>✗ I missed it</button><span class="sp"></span><button class="btn g sm" data-stop>Stop</button></div></div>`;
     el.querySelector('[data-show]').onclick = () => { el.querySelector('.quiz-a').hidden = false; el.querySelector('[data-show]').hidden = true; el.querySelector('[data-r]').hidden = false; el.querySelector('[data-w]').hidden = false; };
     el.querySelector('[data-r]').onclick = () => { right++; i++; draw(); };
@@ -2802,7 +2802,7 @@ PAGES.study = async (classArg) => {
     sb.from('question_bank').select('id,section_id,prompt,answer,answer_status').eq('active', true).then(must),
     staff ? [] : sb.from('study_progress').select('*').eq('student_id', s.id).then(must).catch(() => []),
     staff ? [] : sb.from('chapter_marks').select('outline_seq,status,essay_received').eq('student_id', s.id).then(must).catch(() => []) ]);
-  const qs = qsAll.filter(q => q.answer_status === 'reviewed' && q.answer);
+  const demo = S.settings.demo_mode === true; const qs = qsAll.filter(q => q.answer && (q.answer_status === 'reviewed' || demo));
   const nums = [...new Set(units.map(u => u.class_no))].sort((a, b) => a - b);
   const dateOf = (n) => (sess.filter(x => x.class_no === n).sort((a, b) => a.date < b.date ? -1 : 1)[0] || {}).date;
   const today = localDate(); const nextN = nums.find(n => (dateOf(n) || '9999') >= today) ?? nums[nums.length - 1];
@@ -2823,7 +2823,7 @@ PAGES.study = async (classArg) => {
         ${fin ? `<p>The final covers the whole manual. Take the practice test below — it works like the DMV knowledge test (40 questions, ends after 8 wrong). Retake it as many times as you like.</p>` : ''}
         ${secs.length && !fin ? `<div class="sh">📖 Read in the NH Driver's Manual</div><div class="study-read">${secs.map(m => `<a href="${manualHref(m.id)}" target="_blank"><span class="badge">${esc(m.id)}</span> ${esc(m.title)} <span class="muted small">p. ${m.page}</span></a>`).join('')}</div>` : ''}
         ${pts.length && !fin ? `<details class="study-pts"><summary class="sh">⭐ Key points (${pts.reduce((a, m) => a + m.points.length, 0)})</summary>${pts.map(m => `<div class="small b mt">${esc(m.title)}</div><ul class="small">${m.points.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</details>` : ''}
-        ${allMine.length ? `<div class="sh">✏️ Practice questions</div>${myQs.length ? `<button class="btn p" data-prac="${n}">${fin ? `Practice test (${Math.min(40, myQs.length)} questions)` : `Practice ${myQs.length} question${myQs.length>1?'s':''}`}</button>` : ''}${myQs.length < allMine.length ? `<div class="small muted mt">${myQs.length ? `${allMine.length - myQs.length} more coming` : 'Coming soon'} — ${staff ? `${allMine.length - myQs.length} answer${allMine.length - myQs.length > 1 ? 's' : ''} waiting for a teacher's approval. <a href="#/questions">Review them</a>` : 'your teachers are checking the answers.'}</div>` : ''}<div class="mt" data-quiz="${n}"></div>` : ''}
+        ${allMine.length || fin ? `<div class="sh">✏️ ${fin ? 'Final practice test' : 'Practice questions'}</div>${fin ? `<div class="small muted mb">Random questions from everything covered in Classes 1–14${myQs.length >= 40 ? ' — a new mix every time' : ''}.</div>` : ''}${myQs.length ? `<button class="btn p" data-prac="${n}">${fin ? `Start practice test (${Math.min(40, myQs.length)} questions)` : `Practice ${myQs.length} question${myQs.length>1?'s':''}`}</button>` : `<div class="note"><div>${staff ? `No answers approved yet — <a href="#/questions">teachers approve them in the Question bank</a>.` : 'The practice questions open as soon as your teachers finish checking the answers.'}</div></div>`}${myQs.length && myQs.some(q => q.answer_status !== 'reviewed') ? `<div class="small amber mt">Demo: ${myQs.filter(q => q.answer_status !== 'reviewed').length} of these answers are drafts that a teacher hasn't approved yet. After go-live, students only see approved ones.</div>` : ''}<div class="mt" data-quiz="${n}"></div>` : ''}
         ${staff ? '' : `<div class="row mt"><span class="sp"></span><button class="btn ${p?.studied_at ? '' : 'p'} sm" data-done="${n}">${p?.studied_at ? 'Mark not studied' : '✓ Mark as studied'}</button></div>`}
       </div></details>`; };
   pg.innerHTML = (staff ? curTabs('s') + `<div class="row mb"><select class="i" id="csel" style="max-width:360px">${classes.map(c => `<option value="${c.id}" ${c.id===classId?'selected':''}>${esc(c.code)} · ${esc(c.locations?.name||'')}</option>`).join('')}</select><span class="sp"></span><span class="small muted">What students in this class see${pendingAll ? ` · ${pendingAll} answers waiting for approval` : ''}</span></div>` : '')
