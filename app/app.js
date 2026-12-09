@@ -356,7 +356,7 @@ function navItems() {
   const r = S.profile.role;
   if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];
   if (!isStaff()) { const pays = (S.myStudents || []).some(x => x.payer === 'student');
-    return [['home','Home','home'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']].concat(pays ? [['billing','Payments','card']] : []); }
+    return [['home','Home','home'],['study','Study','book'],['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']].concat(pays ? [['billing','Payments','card']] : []); }
   const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book'],['slots','Open spots','plus']];
   items.push(['payments','Payments','card']);
   if (isMgr()) items.push(['records','Records','archive']);
@@ -394,7 +394,7 @@ async function route() {
   if (!S.profile) return;
   const [page, ...args] = (location.hash.slice(2).split('?')[0] || defPage()).split('/');
   if (page === 'requests' && isStaff()) { location.hash = '#/messages'; return; }
-  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
+  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions','study'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
   const fn = PAGES[allowed.includes(page) ? page : defPage()];
   refreshCounts();
   try { await Promise.all([isMgr() ? loadPay() : null, isStaff() ? loadDocWait() : null]); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
@@ -2479,8 +2479,8 @@ const refCovers = (ref, leaf) => ref === leaf.id || ref === leaf.parent_id;
 const coverageOf = (units) => manLeaves().map(l => ({ ...l, classes: [...new Set(units.filter(u => (u.refs||[]).some(r => refCovers(r, l))).map(u => u.class_no))].sort((a,b) => a-b) }));
 // a question belongs to a unit when the unit covers its section (Sec 12 "Test Your Knowledge" = the whole bank)
 const qMatches = (u, q) => (u.refs||[]).some(r => r === '12' || r === q.section_id || r === String(q.section_id).split('.')[0]);
-const VER_BADGE = { draft:['amber','Draft — not used yet'], published:['green','Published'], retired:['','Retired'], legacy:['','Original outline'] };
-const curTabs = (k) => `<div class="tabs"><a class="${k==='c'?'on':''}" href="#/curriculum">Curricula</a><a class="${k==='q'?'on':''}" href="#/questions">Question bank</a></div>`;
+const VER_BADGE = { draft:['amber','Draft — not used yet'], published:['green','Published'], retired:['','Retired'], legacy:['green','In use'] };
+const curTabs = (k) => `<div class="tabs"><a class="${k==='c'?'on':''}" href="#/curriculum">Curriculum</a><a class="${k==='q'?'on':''}" href="#/questions">Question bank</a><a class="${k==='s'?'on':''}" href="#/study">Student study guide</a></div>`;
 
 PAGES.curriculum = async (cid, vid) => {
   const pg = shell('Curriculum');
@@ -2507,8 +2507,7 @@ PAGES.curriculum = async (cid, vid) => {
         <label class="f" style="margin:0;min-width:220px"><span>Curriculum</span><select class="i" id="cpick">${curricula.map(c => `<option value="${c.id}" ${c.id===cur.id?'selected':''}>${esc(c.name)}${c.is_default && hasPub(c)?' ★':''}</option>`).join('')}</select></label>
         <label class="f" style="margin:0;min-width:200px"><span>Version</span><select class="i" id="vpick">${vers.map(v => `<option value="${v.id}" ${v.id===ver?.id?'selected':''}>Version ${v.version_no} · ${esc((VER_BADGE[v.status]||['',''])[1].split(' —')[0])}</option>`).join('')}</select></label>
         <span class="sp"></span>
-        ${isMgr() ? `<button class="btn" id="ncur">${ic('plus')}New curriculum</button>` : ''}
-        ${isMgr() && !draft && vers.length ? `<button class="btn" id="nver">${ic('pen')}New version</button>` : ''}
+                ${isMgr() && !draft && vers.length ? `<button class="btn" id="nver">${ic('pen')}New version</button>` : ''}
         ${isMgr() && (ver?.status === 'published' || ver?.status === 'legacy') && !(cur.is_default) ? `<button class="btn" id="mkdef">Use for new classes</button>` : ''}
         ${editable ? `<button class="btn d" id="delv">Delete draft</button>` : ''}
       </div>
@@ -2661,27 +2660,32 @@ PAGES.questions = async (secId) => {
   const inSec = (q, s) => !s || q.section_id === s || String(q.section_id).split('.')[0] === s;
   const review = qs.filter(q => q.answer_status === 'needs_review' && q.active).length;
   pg.innerHTML = curTabs('q') + `
-    ${review ? `<div class="alert small"><span><b>${review} answer${review>1?'s':''} still need a staff review.</b> The manual's 100 questions come without answers, so the answers were drafted from the manual text. Open each one, check it, and tick “Answer reviewed”.</span></div>` : ''}
+    ${review ? `<div class="alert small"><span><b>${review} answer${review>1?'s':''} still need a teacher's approval.</b> The manual's 100 questions come without answers, so the answers were drafted from the manual text. Teachers: tap a question, check the answer against the manual (edit it if needed), and tick “Answer approved”. Students only see approved questions in their Study guide.</span></div>` : `<div class="alert blue small"><span>Every answer is approved — students see all of them in their Study guide.</span></div>`}
     <div class="card"><div class="hd"><select class="i" id="qs" style="max-width:340px">${[['','All sections']].concat(secOpts).map(([v,l]) => `<option value="${esc(v)}" ${v===(secId||'')?'selected':''}>${esc(l)}</option>`).join('')}</select>
       <input class="i" id="qf" placeholder="Search…" style="max-width:220px"><span class="sp"></span>${isMgr() ? `<button class="btn sm p" id="qa">${ic('plus')}Add question</button>` : ''}</div>
       <div class="bd np tw" id="ql"></div></div>`;
   const ql = pg.querySelector('#ql'), qsel = pg.querySelector('#qs'), qf = pg.querySelector('#qf');
   const drawQ = () => { const s = qsel.value, f = qf.value.trim().toLowerCase();
     const list = qs.filter(q => inSec(q, s) && (!f || (q.prompt + ' ' + (q.answer||'')).toLowerCase().includes(f)));
-    ql.innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Section</th><th>Question</th><th>Answer</th><th></th></tr></thead><tbody>${list.map(q => `<tr class="${isMgr()?'click':''} ${q.active?'':'muted'}" data-q="${q.id}">
+    ql.innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Section</th><th>Question</th><th>Answer</th><th></th></tr></thead><tbody>${list.map(q => `<tr class="${isStaff()?'click':''} ${q.active?'':'muted'}" data-q="${q.id}">
       <td class="small"><span class="badge blue">${esc(q.section_id)}</span>${q.source==='manual_s12'?`<div class="muted">Manual #${q.source_no}</div>`:''}</td>
       <td>${esc(q.prompt)}${q.active?'':' <span class="badge">Hidden</span>'}</td><td class="small">${esc(q.answer||'—')}</td>
-      <td>${q.answer_status==='reviewed'?'<span class="badge green">Reviewed</span>':'<span class="badge amber">Needs review</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No questions here yet.</div>';
-    if (isMgr()) ql.querySelectorAll('[data-q]').forEach(r => r.onclick = () => qForm(qs.find(x => x.id === r.dataset.q))); };
+      <td>${q.answer_status==='reviewed'?`<span class="badge green">Approved</span>${q.reviewed_by?`<div class="sub">${esc(staffName(q.reviewed_by))}</div>`:''}`:'<span class="badge amber">Needs approval</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No questions here yet.</div>';
+    if (isStaff()) ql.querySelectorAll('[data-q]').forEach(r => r.onclick = () => qForm(qs.find(x => x.id === r.dataset.q))); };
   qsel.onchange = () => { history.replaceState(null, '', `#/questions${qsel.value ? '/' + qsel.value : ''}`); drawQ(); }; qf.oninput = drawQ;
   const qForm = (q = {}) => modal({ title: q.id ? 'Edit question' : 'Add question', wide:true, submit:'Save',
     body:`${sel('section_id','Manual section', secOpts, q.section_id || qsel.value || '5.1')}${txt('prompt','Question', q.prompt||'', 'rows="3" required')}${txt('answer','Answer', q.answer||'', 'rows="2"')}
-      <div class="row">${chk('reviewed','Answer reviewed', q.answer_status==='reviewed')}${chk('active','Use in quizzes', q.id ? q.active : true)}</div>
+      <div class="small muted mb">Check it in the manual: <a href="${manualHref(q.section_id)}" target="_blank">open section ${esc(q.section_id || '')}</a></div>
+      <div class="row">${chk('reviewed','Answer approved (students will see it)', q.answer_status==='reviewed')}${isMgr() ? chk('active','Use in quizzes', q.id ? q.active : true) : ''}</div>
       ${q.source==='manual_s12' ? `<div class="small muted">Question #${q.source_no} from the manual's “Test Your Knowledge” section — it can be hidden but not deleted.</div>` : ''}
-      ${q.id && q.source==='custom' ? `<button type="button" class="btn sm d mt" id="qdel">Delete question</button>` : ''}`,
+      ${q.id && q.source==='custom' && isMgr() ? `<button type="button" class="btn sm d mt" id="qdel">Delete question</button>` : ''}`,
     onOpen: (f, close) => { const del = f.querySelector('#qdel'); if (del) del.onclick = async () => { if (!confirm('Delete this question?')) return; try { must(await sb.from('question_bank').delete().eq('id', q.id)); close(); toast('Deleted'); route(); } catch (e) { toast(friendly(e), true); } }; },
     onSubmit: async (d) => { if (!d.prompt.trim()) throw new Error('Type the question.');
-      const row = { section_id: d.section_id, prompt: d.prompt.trim(), answer: d.answer.trim() || null, answer_status: d.reviewed ? 'reviewed' : 'needs_review', active: !!d.active, updated_at: new Date().toISOString() };
+      const row = { section_id: d.section_id, prompt: d.prompt.trim(), answer: d.answer.trim() || null, answer_status: d.reviewed ? 'reviewed' : 'needs_review', updated_at: new Date().toISOString() };
+      if (isMgr()) row.active = !!d.active; else if (!q.id) row.active = true;
+      if (d.reviewed && q.answer_status !== 'reviewed') { row.reviewed_by = S.profile.id; row.reviewed_at = row.updated_at; }
+      if (!d.reviewed) { row.reviewed_by = null; row.reviewed_at = null; }
+      if (d.reviewed && !row.answer) throw new Error('Add the answer before approving it.');
       if (q.id) must(await sb.from('question_bank').update(row).eq('id', q.id)); else must(await sb.from('question_bank').insert({ ...row, source: 'custom' }));
       toast('Saved'); route(); } });
   const qa = pg.querySelector('#qa'); if (qa) qa.onclick = () => qForm();
@@ -2748,6 +2752,83 @@ function printQuiz(pick, title, key) {
     <h1>${key ? 'ANSWER KEY' : 'QUIZ'}</h1><ol style="font-size:13px;line-height:1.5">${pick.map(q => `<li style="margin-bottom:14px">${esc(q.prompt)}${key ? `<div><b>${esc(q.answer||'')}</b></div>` : '<div style="border-bottom:1px solid #000;height:20px"></div>'}</li>`).join('')}</ol>
     <div class="foot">Questions from the NH Driver's Manual (DSMV 360) question bank</div>`);
 }
+
+/* ---------- Study guide: follows the class's curriculum, reading from the NH Driver's Manual ---------- */
+const MANUAL_PDF = 'docs/nh-drivers-manual.pdf', MANUAL_OFFSET = 6;   // manual page 1 is page 7 of the PDF
+const manualHref = (sid) => { const m = MANUAL.find(x => x.id === String(sid)); return MANUAL_PDF + (m && m.page ? '#page=' + (m.page + MANUAL_OFFSET) : ''); };
+function practice(el, qs, { title, stopAfter, onDone }) {
+  let i = 0, right = 0, wrong = 0; const total = qs.length;
+  const end = (stopped) => { const n = right + wrong;
+    el.innerHTML = `<div class="quiz"><div class="quiz-h">${esc(title)}</div><div class="quiz-score ${stopped?'bad':right/Math.max(n,1)>=0.8?'good':''}">${right} / ${n}</div>
+      <div class="small muted center">${stopped ? `You missed ${wrong}. On the real DMV test, the test ends after ${stopAfter} wrong — keep studying and try again.` : right === n ? 'Perfect!' : `You missed ${wrong}. Read those sections again and try once more.`}</div>
+      <div class="row mt" style="justify-content:center;gap:8px"><button class="btn p" data-again>Try again</button><button class="btn" data-close>Done</button></div></div>`;
+    el.querySelector('[data-again]').onclick = () => practice(el, shuffle(qs), { title, stopAfter, onDone });
+    el.querySelector('[data-close]').onclick = () => { el.innerHTML = ''; };
+    onDone && onDone(right, n); };
+  const draw = () => { if (i >= total) return end(false); const q = qs[i];
+    el.innerHTML = `<div class="quiz"><div class="row"><div class="quiz-h">${esc(title)}</div><span class="sp"></span><span class="small muted">${i+1} of ${total} · ${right} right${stopAfter ? ` · ${wrong} missed (test ends at ${stopAfter})` : ''}</span></div>
+      <div class="quiz-q">${esc(q.prompt)}</div><div class="quiz-a" hidden><div class="small muted">Answer</div><b>${esc(q.answer)}</b><div class="small mt"><a href="${manualHref(q.section_id)}" target="_blank">Read it in the manual (section ${esc(q.section_id)})</a></div></div>
+      <div class="row mt" style="gap:8px"><button class="btn p" data-show>Show answer</button><button class="btn" data-r hidden>✓ I got it</button><button class="btn" data-w hidden>✗ I missed it</button><span class="sp"></span><button class="btn g sm" data-stop>Stop</button></div></div>`;
+    el.querySelector('[data-show]').onclick = () => { el.querySelector('.quiz-a').hidden = false; el.querySelector('[data-show]').hidden = true; el.querySelector('[data-r]').hidden = false; el.querySelector('[data-w]').hidden = false; };
+    el.querySelector('[data-r]').onclick = () => { right++; i++; draw(); };
+    el.querySelector('[data-w]').onclick = () => { wrong++; i++; if (stopAfter && wrong > stopAfter) return end(true); draw(); };
+    el.querySelector('[data-stop]').onclick = () => (right + wrong) ? end(false) : (el.innerHTML = ''); };
+  draw(); el.scrollIntoView({ behavior:'smooth', block:'nearest' });
+}
+const shuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+PAGES.study = async (classArg) => {
+  const staff = isStaff();
+  const pg = staff ? shell('Curriculum') : portalShell('Study guide');
+  await Promise.all([loadOutline(), loadManual()]);
+  let s = null, classId = null, classes = [];
+  if (staff) {
+    classes = must(await sb.from('classes').select('id,code,start_date,locations(name)').order('start_date', { ascending:false }));
+    classId = (classes.find(c => c.id === classArg) || classes[0] || {}).id || null;
+  } else { s = S.curStudent; if (!s) return noStudent(pg); classId = s.class_id; }
+  const units = outlineFor(classId);
+  const [sess, qsAll, prog, marks] = await Promise.all([
+    staff ? (classId ? sb.from('class_sessions').select('class_no,date,start_time').eq('class_id', classId).then(must) : [])
+          : sb.rpc('portal_classes').then(must).then(r => r.filter(x => x.student_id === s.id)).catch(() => []),
+    sb.from('question_bank').select('id,section_id,prompt,answer,answer_status').eq('active', true).then(must),
+    staff ? [] : sb.from('study_progress').select('*').eq('student_id', s.id).then(must).catch(() => []),
+    staff ? [] : sb.from('chapter_marks').select('outline_seq,status,essay_received').eq('student_id', s.id).then(must).catch(() => []) ]);
+  const qs = qsAll.filter(q => q.answer_status === 'reviewed' && q.answer);
+  const nums = [...new Set(units.map(u => u.class_no))].sort((a, b) => a - b);
+  const dateOf = (n) => (sess.filter(x => x.class_no === n).sort((a, b) => a.date < b.date ? -1 : 1)[0] || {}).date;
+  const today = localDate(); const nextN = nums.find(n => (dateOf(n) || '9999') >= today) ?? nums[nums.length - 1];
+  const progOf = (n) => { const seqs = units.filter(u => u.class_no === n).map(u => u.seq); return prog.find(p => seqs.includes(p.unit_seq)); };
+  const studied = nums.filter(n => progOf(n)?.studied_at).length;
+  const pendingAll = qsAll.filter(q => q.answer_status !== 'reviewed').length;
+  const card = (n) => { const us = units.filter(u => u.class_no === n); const fin = us.some(u => u.is_final);
+    const leaves = leavesOf(us.flatMap(u => u.refs)); const secs = leaves.map(id => MANUAL.find(m => m.id === id)).filter(Boolean);
+    const myQs = fin ? qs : qs.filter(q => leaves.includes(q.section_id)); const allMine = fin ? qsAll : qsAll.filter(q => leaves.includes(q.section_id));
+    const p = progOf(n); const d = dateOf(n); const missed = us.some(u => marks.some(m => m.outline_seq === u.seq && m.status === 'absent' && !m.essay_received));
+    const verbal = us.filter(u => u.reading).map(u => `<div class="note"><div><b>${esc(u.label)}:</b> ${esc(u.reading)}</div></div>`).join('');
+    const pts = secs.filter(m => (m.points||[]).length);
+    return `<details class="card mb study" data-n="${n}" ${n === nextN ? 'open' : ''}><summary class="hd"><div class="cno">${n}</div><div style="flex:1;min-width:0"><b>${esc(classChapters(n, classId) || ('Class ' + n))}</b><div class="small muted">${d ? fmtDs(d) : 'Date not set'}${n === nextN ? ' · <b>Up next</b>' : d && d < today ? ' · done' : ''}</div></div>
+        ${p?.studied_at ? '<span class="badge green">✓ Studied</span>' : ''}${p?.best_total ? `<span class="badge blue">Best ${p.best_right}/${p.best_total}</span>` : ''}${missed ? '<span class="badge red">Missed — essay due</span>' : ''}</summary>
+      <div class="bd">
+        ${missed ? `<div class="alert red small mb"><span>You missed this class. Turn in a 500-word essay on this chapter to your instructor, and study it here.</span></div>` : ''}
+        ${verbal}
+        ${fin ? `<p>The final covers the whole manual. Take the practice test below — it works like the DMV knowledge test (40 questions, ends after 8 wrong). Retake it as many times as you like.</p>` : ''}
+        ${secs.length && !fin ? `<div class="sh">📖 Read in the NH Driver's Manual</div><div class="study-read">${secs.map(m => `<a href="${manualHref(m.id)}" target="_blank"><span class="badge">${esc(m.id)}</span> ${esc(m.title)} <span class="muted small">p. ${m.page}</span></a>`).join('')}</div>` : ''}
+        ${pts.length && !fin ? `<details class="study-pts"><summary class="sh">⭐ Key points (${pts.reduce((a, m) => a + m.points.length, 0)})</summary>${pts.map(m => `<div class="small b mt">${esc(m.title)}</div><ul class="small">${m.points.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</details>` : ''}
+        ${allMine.length ? `<div class="sh">✏️ Practice questions</div>${myQs.length ? `<button class="btn p" data-prac="${n}">${fin ? `Practice test (${Math.min(40, myQs.length)} questions)` : `Practice ${myQs.length} question${myQs.length>1?'s':''}`}</button>` : ''}${myQs.length < allMine.length ? `<div class="small muted mt">${myQs.length ? `${allMine.length - myQs.length} more coming` : 'Coming soon'} — ${staff ? `${allMine.length - myQs.length} answer${allMine.length - myQs.length > 1 ? 's' : ''} waiting for a teacher's approval. <a href="#/questions">Review them</a>` : 'your teachers are checking the answers.'}</div>` : ''}<div class="mt" data-quiz="${n}"></div>` : ''}
+        ${staff ? '' : `<div class="row mt"><span class="sp"></span><button class="btn ${p?.studied_at ? '' : 'p'} sm" data-done="${n}">${p?.studied_at ? 'Mark not studied' : '✓ Mark as studied'}</button></div>`}
+      </div></details>`; };
+  pg.innerHTML = (staff ? curTabs('s') + `<div class="row mb"><select class="i" id="csel" style="max-width:360px">${classes.map(c => `<option value="${c.id}" ${c.id===classId?'selected':''}>${esc(c.code)} · ${esc(c.locations?.name||'')}</option>`).join('')}</select><span class="sp"></span><span class="small muted">What students in this class see${pendingAll ? ` · ${pendingAll} answers waiting for approval` : ''}</span></div>` : '')
+    + `<div class="card mb"><div class="bd"><div class="row"><div><b>NH Driver's Manual study guide</b><div class="small muted">Follows ${staff ? 'the' : 'your'} class schedule. Every class is open, so you can read ahead or go back.</div></div><span class="sp"></span><a class="btn" href="${MANUAL_PDF}" target="_blank">${ic('file')}Open the manual</a></div>
+      ${staff ? '' : `<div class="mt">${bar(studied, nums.length)}<div class="small muted">${studied} of ${nums.length} classes studied</div></div>`}</div></div>`
+    + (nums.length ? nums.map(card).join('') : '<div class="empty">No class schedule yet.</div>');
+  const cs = pg.querySelector('#csel'); if (cs) cs.onchange = () => location.hash = '#/study/' + cs.value;
+  pg.querySelectorAll('[data-prac]').forEach(b => b.onclick = () => { const n = Number(b.dataset.prac); const us = units.filter(u => u.class_no === n); const fin = us.some(u => u.is_final);
+    const leaves = leavesOf(us.flatMap(u => u.refs)); const set = shuffle(fin ? qs : qs.filter(q => leaves.includes(q.section_id))).slice(0, fin ? 40 : 999);
+    practice(pg.querySelector(`[data-quiz="${n}"]`), set, { title: fin ? 'Final practice test' : `Class ${n} practice`, stopAfter: fin ? 8 : 0,
+      onDone: staff ? null : async (r, t) => { const p = progOf(n); if (!t || (p?.best_total && p.best_right / p.best_total >= r / t)) return;
+        try { must(await sb.from('study_progress').upsert({ student_id: s.id, unit_seq: us[0].seq, best_right: r, best_total: t, updated_at: new Date().toISOString() })); toast('New best score saved'); } catch (e) { toast(friendly(e), true); } } }); });
+  pg.querySelectorAll('[data-done]').forEach(b => b.onclick = async () => { const n = Number(b.dataset.done); const us = units.filter(u => u.class_no === n); const p = progOf(n);
+    try { must(await sb.from('study_progress').upsert({ student_id: s.id, unit_seq: us[0].seq, studied_at: p?.studied_at ? null : new Date().toISOString(), updated_at: new Date().toISOString() })); route(); } catch (e) { toast(friendly(e), true); } });
+};
 
 /* ---------- school documents: shared list for staff and portal ---------- */
 const SDOC_AUD = [['all','Students & parents'],['students','Students only'],['parents','Parents only'],['staff','Staff only']];

@@ -84,3 +84,10 @@ The developer login has a **Square card payments** card at the top of Settings. 
 - Students and parents get **Documents** in their menu: each document with a plain-language description, grouped by section. Students also see their class's shared handouts and their instructors' phone numbers (students only, not parents).
 - Staff see them under **Documents → School documents**. Admin, Office and Developer upload, edit descriptions, set who can see each one (Students & parents / Students only / Parents only / Staff only) and archive. Teachers view.
 - Blank forms ship with the app in `app/docs/` (public, blank state forms). Anything uploaded in the app goes to the private `school-docs` bucket and is only readable by the people the audience allows.
+
+## One curriculum + Study guide (0022)
+
+- 603 has **one curriculum**: "603 Course — NH Driver's Manual", the Chapter Due Dates order. Its chapter numbers come from the previous manual edition (Parts 1–18); each chapter is linked to the matching sections of the current manual (DSMV 360, Rev. 11/25), which students read. Chapter 3 (Title & Registration) is a verbal lesson, not in the book. The extra "Standard 15-class" curriculum was removed. Editing still works through "New version".
+- **Study** (students): one card per class night in their class's order, all open. Each card has the manual pages to read (links open the PDF at that page), key points, practice questions (tap to reveal, self-scored, best score saved), "Mark as studied", and a "Missed — essay due" flag. Class 15 is a 40-question practice test that stops after 8 missed, like the DMV test.
+- **Question bank**: teachers approve the drafted answers to the manual's 100 questions. Students only see approved questions. Staff preview what students see under Curriculum → Student study guide.
+- The manual PDF is `app/docs/nh-drivers-manual.pdf` (manual page 1 = PDF page 7).

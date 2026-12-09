@@ -555,3 +555,13 @@ h1 .six{font-size:13px;vertical-align:4px}
 .sdoc{display:flex;gap:12px;padding:14px 16px;border-top:1px solid var(--line2)} .sdoc:first-child{border-top:0}
 .sdoc-ic{flex:none;width:36px;height:36px;border-radius:10px;background:var(--blue-l);color:var(--blue);display:flex;align-items:center;justify-content:center} .sdoc-ic svg{width:18px;height:18px}
 .sdoc-b{flex:1;min-width:0} .sdoc-d{color:var(--ink2);font-size:13.5px;line-height:1.5;margin-top:4px;overflow-wrap:anywhere}
+/* study guide */
+.study>summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none} .study>summary::-webkit-details-marker{display:none}
+.study .cno{flex:none;width:34px;height:34px;border-radius:10px;background:var(--blue-l);color:var(--blue);display:flex;align-items:center;justify-content:center;font-weight:700}
+.study[open] .cno{background:var(--blue);color:#fff}
+.study .sh{font-weight:650;margin:14px 0 6px;cursor:pointer} .study .bd>.sh:first-child{margin-top:0}
+.study-read{display:flex;flex-direction:column;gap:2px} .study-read a{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;color:var(--ink)} .study-read a:hover{background:var(--line2)}
+.study-pts ul{margin:4px 0 0 18px;padding:0} .study-pts li{margin:3px 0;line-height:1.45}
+.quiz{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fbfcfe} .quiz-h{font-weight:650}
+.quiz-q{font-size:16px;margin:12px 0;line-height:1.45} .quiz-a{background:var(--green-l);border-radius:10px;padding:10px 12px}
+.quiz-score{font-size:32px;font-weight:750;text-align:center;margin:10px 0} .quiz-score.good{color:var(--green)} .quiz-score.bad{color:var(--red)}
