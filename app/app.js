@@ -3112,7 +3112,9 @@ PAGES.curriculum = async (cid, vid) => {
   const go = (c, v) => location.hash = `#/curriculum/${c}${v ? '/' + v : ''}`;
   const [bc, bl] = VER_BADGE[ver?.status] || ['',''];
 
-  pg.innerHTML = curTabs('c') + `
+  // the curriculum / version box is for the developer only — the school asks Josh to change the curriculum
+  const devBox = S.profile.role === 'developer';
+  pg.innerHTML = curTabs('c') + (devBox ? `
     <div class="card mb"><div class="bd">
       <div class="row cur-top">
         <label class="f" style="margin:0;min-width:220px"><span>Curriculum</span><select class="i" id="cpick">${curricula.map(c => `<option value="${c.id}" ${c.id===cur.id?'selected':''}>${esc(c.name)}${c.is_default && hasPub(c)?' ★':''}</option>`).join('')}</select></label>
@@ -3130,11 +3132,11 @@ PAGES.curriculum = async (cid, vid) => {
       ${ver?.notes ? `<div class="small mt">${esc(ver.notes)}</div>` : ''}
       ${!editable && isMgr() && ver && ver.status !== 'draft' ? `<div class="alert blue small mt"><span>This version is locked so class records never change. ${draft ? `Edit the <a href="#/curriculum/${cur.id}/${draft.id}">draft (version ${draft.version_no})</a> instead.` : 'Click <b>New version</b> to make a copy you can edit.'}</span></div>` : ''}
       ${!defaultCur && isMgr() ? '<div class="alert small mt"><span>No curriculum is set for new classes yet, so new classes use the original textbook outline. Open a published curriculum and click <b>Use for new classes</b>.</span></div>' : ''}
-    </div></div>
+    </div></div>` : '') + `
     <div class="cur-grid"><div id="ed"></div><aside id="cov"></aside></div>`;
 
-  pg.querySelector('#cpick').onchange = (e) => go(e.target.value);
-  pg.querySelector('#vpick').onchange = (e) => go(cur.id, e.target.value);
+  const cpick = pg.querySelector('#cpick'); if (cpick) cpick.onchange = (e) => go(e.target.value);
+  const vpick = pg.querySelector('#vpick'); if (vpick) vpick.onchange = (e) => go(cur.id, e.target.value);
   const ncur = pg.querySelector('#ncur'); if (ncur) ncur.onclick = () => newCurriculum(curricula);
   const nver = pg.querySelector('#nver'); if (nver) nver.onclick = async () => { try { const id = must(await sb.rpc('new_curriculum_version', { cid: cur.id })); toast('Draft created — edit it, then publish'); go(cur.id, id); } catch (e) { toast(friendly(e), true); } };
   const mkdef = pg.querySelector('#mkdef'); if (mkdef) mkdef.onclick = () => modal({ title:'Use for new classes?', body:`<p>New classes will follow <b>${esc(cur.name)}</b> (latest published version). Classes that already exist keep the curriculum they started with.</p>`, submit:'Use for new classes',
