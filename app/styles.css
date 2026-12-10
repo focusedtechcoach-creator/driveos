@@ -712,3 +712,11 @@ details.rmd > summary::-webkit-details-marker { display: none; }
 [data-team] .tabn{margin-left:6px}
 .tm-prev .im-thread{display:flex;flex-direction:column;overflow:auto;padding:4px 0 0}
 .tm-prev .hd .tabn{margin-left:8px}
+
+/* hand signature pad */
+.sigpad{border:1.5px dashed #9aa7bd;border-radius:12px;background:#fff;margin:10px 0;overflow:hidden}
+.sigpad-top{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;font-size:12.5px;color:var(--ink3);border-bottom:1px solid #eef1f6}
+.sigpad canvas{display:block;width:100%;height:170px;touch-action:none;cursor:crosshair}
+.sigpad-line{margin:-34px 16px 10px;border-bottom:1.5px solid #c5cdda;color:#9aa7bd;font-size:14px;pointer-events:none;height:24px}
+.sig-img{height:42px;vertical-align:middle;background:#fff;border-radius:6px} .sig-img.big{height:90px;display:block;margin-bottom:4px}
+.sigbox{border-top:1px solid var(--line);padding-top:10px}

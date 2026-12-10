@@ -277,6 +277,22 @@ async function renderJoin(token) {
 
 
 /* ---------- Opening-day student form (no login): QR code or texted link → one question per screen ---------- */
+/* ---- hand signature pad: sign with a finger (phone/tablet) or mouse; saved as a PNG ---- */
+const sigPadHtml = (id) => `<div class="sigpad"><div class="sigpad-top"><span>Sign here with your finger</span><button type="button" class="btn sm g" data-sig-clear="${id}">Clear</button></div><canvas id="${id}"></canvas><div class="sigpad-line">✕</div></div>`;
+function bindSigPad(root, id, onChange, initial) {
+  const cv = root.querySelector('#' + id); if (!cv) return; const g = cv.getContext('2d'); let drawing = false, strokes = initial ? 1 : 0, last = null;
+  const size = () => { const r = cv.getBoundingClientRect(), k = window.devicePixelRatio || 1; cv.width = Math.round(r.width * k); cv.height = Math.round(r.height * k); g.setTransform(k, 0, 0, k, 0, 0);
+    g.lineWidth = 2.6; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#0b1f4d';
+    if (initial) { const im = new Image(); im.onload = () => g.drawImage(im, 0, 0, r.width, r.height); im.src = initial; } };
+  size();
+  const pt = (e) => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  cv.addEventListener('pointerdown', (e) => { e.preventDefault(); cv.setPointerCapture(e.pointerId); drawing = true; last = pt(e); g.beginPath(); g.arc(last.x, last.y, 1.2, 0, 7); g.fillStyle = '#0b1f4d'; g.fill(); });
+  cv.addEventListener('pointermove', (e) => { if (!drawing) return; e.preventDefault(); const p = pt(e); g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(p.x, p.y); g.stroke(); last = p; });
+  const end = () => { if (!drawing) return; drawing = false; strokes++; onChange && onChange(strokes >= 1 ? cv.toDataURL('image/png') : ''); };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end); cv.addEventListener('pointerleave', end);
+  cv.style.touchAction = 'none';
+  const clr = root.querySelector(`[data-sig-clear="${id}"]`); if (clr) clr.onclick = () => { g.clearRect(0, 0, cv.width, cv.height); strokes = 0; initial = null; onChange && onChange(''); };
+}
 async function renderIntake(token) {
   $app.innerHTML = `<div class="ik"><div class="ik-top"><img src="logo.png" alt="${esc(SN())}"></div><div class="ik-card" id="ik"><div class="empty">Loading your class…</div></div></div>`;
   const box = document.getElementById('ik');
@@ -317,12 +333,13 @@ async function renderIntake(token) {
     { id:'more', title:'Anything else we should know?', hint:'Optional — allergies, schedule notes, anything helpful.', fields:[['notes','Additional information (optional)','textarea','off']],
       extra: () => `<label class="ik-chk"><input type="checkbox" id="smsc" ${A.sms_consent ? 'checked' : ''}> <span>Yes, ${esc(info.school)} may text me and my parent/guardian about drives, reminders and school messages. Msg &amp; data rates may apply. Reply STOP to opt out.</span></label>`,
       check: (root) => { A.sms_consent = !!root.querySelector('#smsc')?.checked; return null; } },
-    { id:'policy', title:'Electronic device policy', hint:'Read it, then sign by typing your full name.',
+    { id:'policy', title:'Electronic device policy', hint:'Read it, print your full name, then sign with your finger.',
       extra: () => `<div class="ik-policy">${esc(info.policy)}</div><div class="small muted mb">Class: <b>${esc(info.class_code)}</b></div>`,
-      fields:[['policy_name','Type your full name to sign','text','name']],
-      extra2: () => `<label class="ik-chk"><input type="checkbox" id="agree" ${A.agree_policy ? 'checked' : ''}> <span>I have read and agree to the electronic device policy.</span></label>`,
+      fields:[['policy_name','Print your full name','text','name']],
+      extra2: () => `${sigPadHtml('psig')}<label class="ik-chk"><input type="checkbox" id="agree" ${A.agree_policy ? 'checked' : ''}> <span>I have read and agree to the electronic device policy, and I agree to sign it electronically.</span></label>`,
+      bind: (root) => bindSigPad(root, 'psig', (d) => { A.policy_sig = d; save(); }, A.policy_sig),
       check: (root) => { A.agree_policy = !!root.querySelector('#agree')?.checked; A.policy_name = tidy(A.policy_name);
-        if (!A.policy_name) return 'Type your full name to sign.'; if (!A.agree_policy) return 'Tick the box to agree to the policy.';
+        if (!A.policy_name) return 'Print your full name.'; if (!A.policy_sig) return 'Sign with your finger in the signature box.'; if (!A.agree_policy) return 'Tick the box to agree to the policy.';
         const nm = (v) => String(v || '').toLowerCase().replace(/[^a-z]/g, ''); if (!nm(A.policy_name).includes(nm(A.first_name)) || !nm(A.policy_name).includes(nm(A.last_name))) return 'Sign with the same first and last name you entered at the start.'; return null; } },
   ];
   let i = Math.min(Number(A._step) || 0, STEPS.length);
@@ -339,7 +356,7 @@ async function renderIntake(token) {
       <form id="ikf" novalidate>${(st.fields || []).map(fieldHtml).join('')}${st.quick ? `<div class="row" style="gap:6px;flex-wrap:wrap">${st.quick.map(q => `<button type="button" class="btn sm" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>` : ''}
       ${st.extra2 ? st.extra2() : ''}<div class="ik-live" id="live">${st.live ? st.live() : ''}</div><div class="ik-err" id="err"></div>
       <div class="ik-nav">${i ? '<button type="button" class="btn" id="bk">Back</button>' : ''}<button class="btn p ik-next">Next</button></div></form>`;
-    const f = box.querySelector('#ikf');
+    const f = box.querySelector('#ikf'); if (st.bind) st.bind(box);
     const pull = () => (st.fields || []).forEach(([k, , type]) => { if (type === 'mf') { const el = f.querySelector(`[name=${k}]:checked`); A[k] = el ? el.value : ''; f.querySelectorAll('.ik-opt').forEach(o => o.classList.toggle('on', o.querySelector('input').checked)); return; } const el = f.querySelector(`[name=${k}]`); if (el) A[k] = el.value; });
     f.addEventListener('input', () => { pull(); if (st.live) box.querySelector('#live').innerHTML = st.live(); box.querySelector('#err').textContent = ''; });
     f.querySelectorAll('[data-q]').forEach(b => b.onclick = () => { const el = f.querySelector('[name=high_school]'); el.value = b.dataset.q; A.high_school = b.dataset.q; });
@@ -355,7 +372,7 @@ async function renderIntake(token) {
       i++; draw(); };
     setTimeout(() => f.querySelector('input,textarea,select')?.focus(), 50);
   };
-  const NEED = { name:['first_name','last_name'], sex:['sex'], dob:['dob'], phone:['phone'], email:['email'], school:['high_school'], address:['address','city','zip'], color:['house_color'], parent:['parent_name','parent_phone'], policy:['policy_name','agree_policy'] };
+  const NEED = { name:['first_name','last_name'], sex:['sex'], dob:['dob'], phone:['phone'], email:['email'], school:['high_school'], address:['address','city','zip'], color:['house_color'], parent:['parent_name','parent_phone'], policy:['policy_name','policy_sig','agree_policy'] };
   const review = () => {
     const gap = STEPS.findIndex(st => (NEED[st.id] || []).some(k => !A[k]));
     if (gap >= 0) { i = gap; draw(); const e = box.querySelector('#err'); if (e) e.textContent = 'One more question before you can submit.'; return; }
@@ -363,7 +380,7 @@ async function renderIntake(token) {
     box.innerHTML = `${head(STEPS.length)}<h2>Check everything carefully</h2><p class="ik-hint">This information goes on your state driver education records. Tap <b>Edit</b> to fix anything.</p>
       ${sec(0, [['Name', [A.first_name, A.middle_name, A.last_name].filter(Boolean).join(' ')]])}${sec(1, [['Sex', A.sex === 'M' ? 'Male' : A.sex === 'F' ? 'Female' : '']])}${sec(2, [['Born', A.dob ? fmtD(A.dob) : ''], ['Age', (() => { const a = ageOf(A.dob); return a ? `${a.y} years, ${a.m} months` : ''; })()]])}
       ${sec(3, [['Cell', A.phone]])}${sec(4, [['Email', A.email]])}${sec(5, [['High school', A.high_school]])}${sec(6, [['Address', `${A.address}, ${A.city}, ${A.state || 'NH'} ${A.zip}`]])}${sec(7, [['House color', A.house_color]])}
-      ${A.address2 ? sec(8, [['Second address', A.address2]]) : ''}${sec(9, [['Name', A.parent_name], ['Cell', A.parent_phone], ['Email', A.parent_email]])}${sec(10, [['Notes', A.notes], ['Texts OK', A.sms_consent ? 'Yes — student and parent' : 'No (no drive reminders by text)']])}${sec(11, [['Signed', A.policy_name]])}
+      ${A.address2 ? sec(8, [['Second address', A.address2]]) : ''}${sec(9, [['Name', A.parent_name], ['Cell', A.parent_phone], ['Email', A.parent_email]])}${sec(10, [['Notes', A.notes], ['Texts OK', A.sms_consent ? 'Yes — student and parent' : 'No (no drive reminders by text)']])}${sec(11, [['Printed name', A.policy_name]])}${A.policy_sig ? `<div class="ik-rv"><span>Signature</span><img class="sig-img" src="${esc(A.policy_sig)}" alt="Signature"></div>` : ''}${''}
       <label class="ik-chk big"><input type="checkbox" id="ok"> <span><b>Everything above is correct.</b></span></label><div class="ik-err" id="err"></div>
       <div class="ik-nav"><button type="button" class="btn" id="bk">Back</button><button class="btn p ik-next" id="go">Submit my information</button></div>`;
     box.querySelectorAll('[data-go]').forEach(b => b.onclick = () => { i = Number(b.dataset.go); draw(); });
@@ -2246,7 +2263,7 @@ PAGES.class = async (id, tab, sub, step) => {
           ${row('Student cell', x.phone)}${row('Email', x.email)}${row('High school', x.high_school)}
           ${row('Home address', [x.address, x.city, [x.state, x.zip].filter(Boolean).join(' ')].filter(Boolean).join(', '))}${row('House color', x.house_color)}${row('Second address', x.address2)}
           ${row('Parent / guardian', x.parent_name)}${row('Parent cell', x.parent_phone)}${row('Parent email', x.parent_email)}${row('Texts OK', x.sms_consent ? 'Yes' : 'No')}${row('Additional info', x.notes)}
-          ${row('Electronic device policy', x.device_policy_signed_at ? `Signed "${x.device_policy_name}" · ${fmtDT(x.device_policy_signed_at)}` : 'Not signed')}</table>
+          ${row('Electronic device policy', x.device_policy_signed_at ? `${x.device_policy_sig ? `<img class="sig-img" src="${esc(x.device_policy_sig)}" alt="Signature"> ` : ''}Signed "${x.device_policy_name}" · ${fmtDT(x.device_policy_signed_at)}` : 'Not signed')}</table>
           <button type="button" class="btn mt" id="rved">Edit details</button>`,
         onOpen: (f, close) => { f.querySelector('#rved').onclick = () => { close(); studentForm(x); }; },
         onSubmit: async () => { must(await sb.rpc('intake_confirm', { p_student: x.id })); toast('Confirmed'); route(); } });
@@ -3697,8 +3714,8 @@ function signedCard(s, saved) {
     ${row('School contract', !!s.contract_signed, '', copy('contract'))}
   </div></div>`;
 }
-function bindSigned(root) { const b = root.querySelector('[data-pol]'); if (b) b.onclick = () => modal({ title:'Electronic device policy',
-  body:`<div style="white-space:pre-wrap">${esc(String(S.settings.device_policy_text || ''))}</div>` }); }
+function bindSigned(root, s) { const b = root.querySelector('[data-pol]'); if (b) b.onclick = () => modal({ title:'Electronic device policy',
+  body:`<div style="white-space:pre-wrap">${esc(String(S.settings.device_policy_text || ''))}</div>${s?.device_policy_signed_at ? `<div class="sigbox mt">${s.device_policy_sig ? `<img class="sig-img big" src="${esc(s.device_policy_sig)}" alt="Signature">` : ''}<div class="small"><b>${esc(s.device_policy_name || '')}</b> · signed ${esc(fmtDT(s.device_policy_signed_at))}</div></div>` : ''}` }); }
 // Parent logins: read-only legal documents + their student's saved and signed documents. Nothing else.
 async function parentDocuments() {
   const pg = portalShell('Documents'); const s = S.curStudent;
@@ -3715,7 +3732,7 @@ async function parentDocuments() {
       ${files.length ? files.map(d => `<button class="li-btn" data-sv="${esc(d.file_path)}">${ic('file')}<span>${esc(d.label || 'Document')}</span><span class="sp"></span><span class="small muted">${fmtDs(String(d.uploaded_at).slice(0,10))}</span></button>`).join('') : '<div class="empty">No documents on file yet. Your instructor saves them at the first class.</div>'}</div></div>
     ${legal.length ? schoolDocList(legal, false) : ''}
     <div class="small muted center">Questions? Call the office: <a href="tel:${tel(SP())}">${esc(SP())}</a></div>`;
-  bindSchoolDocs(pg, legal); bindSigned(pg);
+  bindSchoolDocs(pg, legal); bindSigned(pg, s);
   pg.querySelectorAll('[data-sv]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('student-docs', b.dataset.sv), '_blank'); } catch (e) { toast(friendly(e), true); } });
 }
 async function portalDocuments() {
