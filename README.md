@@ -85,7 +85,15 @@ The developer login has a **Square card payments** card at the top of Settings. 
 - Staff see them under **Documents → School documents**. Admin, Office and Developer upload, edit descriptions, set who can see each one (Students & parents / Students only / Parents only / Staff only) and archive. Teachers view.
 - Blank forms ship with the app in `app/docs/` (public, blank state forms). Anything uploaded in the app goes to the private `school-docs` bucket and is only readable by the people the audience allows.
 
-## One curriculum + Study guide (0022)
+## Drive Right (0031)
+
+- 603 teaches from **Drive Right** (17 chapters, Pearson). It replaces the NH Driver's Manual everywhere: Curriculum, Teach tab lesson plans, Question bank, Study guide and reading due dates. The curriculum is "603 Course — Drive Right".
+- `manual_sections` (table name kept) holds Drive Right: chapters `1`–`17` and lessons (`2.1` …) with the book's page numbers and teaching points. The content lives in `supabase/seed/drive_right_content.py`; `python3 supabase/seed/drive_right.py > supabase/migrations/0031_drive_right.sql` rebuilds the migration.
+- Teaching points and the ~230 review questions are written for DriveOS (not copied from the book). Answers are drafts until a teacher approves them.
+- Class schedule unchanged (Chapter Due Dates sheet): Class 1 Signs = Lesson 2.1, Class 2 = Ch 2 (2.2–2.3), Class 3 = Ch 1 & 3 … Class 13 = Ch 7. Class 14 "Ch 18" has no Drive Right chapter and is unlinked until the school confirms it.
+- The book itself is not hosted in the app (it's copyrighted); students read their own copy. The NH manual document was archived, not deleted.
+
+## One curriculum + Study guide (0022) — superseded by 0031
 
 - 603 has **one curriculum**: "603 Course — NH Driver's Manual", the Chapter Due Dates order. Its chapter numbers come from the previous manual edition (Parts 1–18); each chapter is linked to the matching sections of the current manual (DSMV 360, Rev. 11/25), which students read. Chapter 3 (Title & Registration) is a verbal lesson, not in the book. The extra "Standard 15-class" curriculum was removed. Editing still works through "New version".
 - **Study** (students): one card per class night in their class's order, all open. Each card has the manual pages to read (links open the PDF at that page), key points, practice questions (tap to reveal, self-scored, best score saved), "Mark as studied", and a "Missed — essay due" flag. Class 15 is a 40-question practice test that stops after 8 missed, like the DMV test.

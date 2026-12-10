@@ -15,9 +15,6 @@ insert into locations(name, code, address) values
 -- The PDFs ship with the app in app/docs/. Safe to re-run: skips titles that already exist.
 insert into school_documents (title, description, category, audience, url, sort)
 select v.title, v.description, v.category, v.audience, v.url, v.sort from (values
-  ('NH Driver''s Manual (DSMV 360, Rev. 11/25)',
-   'The official New Hampshire Driver''s Manual — this is the book students read for the course. Each class covers specific sections, listed in the Study guide. The DMV knowledge test is based on this manual: 40 multiple-choice questions in 40 minutes, and the test ends if you miss more than 8. Section 12 has 100 review questions for practice.',
-   'Guides', 'all', 'docs/nh-drivers-manual.pdf', 5),
   ('The Parent''s Supervised Driving Program (NH guide)',
    'The state''s official guide for parents teaching a teen to drive. It takes you through 13 driving skills in order, from checks before starting the engine to highway driving and roundabouts, with tips for every practice session. It also has a paper log for the 40 required practice hours. Read the matching section before each practice drive. If you''d rather not use paper, the free RoadReady app can log your hours.',
    'Guides', 'all', 'docs/nh-parents-supervised-driving-program.pdf', 10),

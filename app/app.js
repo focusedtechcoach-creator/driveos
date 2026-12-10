@@ -545,7 +545,7 @@ async function loadOutline(force) {
     sb.from('classes').select('id,curriculum_version_id').then(must),
     sb.from('curriculum_versions').select('*, curricula(id,name,is_default)').order('version_no').then(must) ]);
   const refs = {}; r.forEach(x => (refs[x.unit_seq] = refs[x.unit_seq] || []).push(x.section_id));
-  u.forEach(x => { x.refs = refs[x.seq] || []; x.chapter = (String(x.title||'').match(/^Textbook chapter (\d+)$/) || [])[1] || null; });
+  u.forEach(x => { x.refs = refs[x.seq] || []; x.chapter = (String(x.label||'').match(/^Ch (\d+)$/) || String(x.title||'').match(/^Textbook chapter (\d+)$/) || [])[1] || null; });
   UNITS = u; VERSIONS = v; CLASS_VER = Object.fromEntries(c.map(x => [x.id, x.curriculum_version_id]));
   LEGACY_VER = (v.find(x => x.status === 'legacy') || {}).id || null;
   return UNITS;
@@ -556,10 +556,11 @@ const unitBySeq = (seq) => UNITS.find(o => o.seq === Number(seq));
 const classCount = (classId) => Math.max(0, ...outlineFor(classId).map(o => o.class_no));
 const verClassCount = (vid) => Math.max(0, ...UNITS.filter(o => o.version_id === vid).map(o => o.class_no));
 const classChapters = (n, classId) => outlineFor(classId).filter(o => o.class_no === n).map(o => o.label).join(' & ');
-// What students read before class #n, e.g. "Chapters 1 & 3" (603's Chapter Due Dates sheet)
+// What students read before class #n, e.g. "Drive Right Ch 1, pp. 3–17 & Drive Right Ch 3, pp. 41–61" (603's Chapter Due Dates sheet)
 const readFor = (n, classId) => { const us = outlineFor(classId).filter(o => o.class_no === n);
   if (us.some(o => o.is_final)) return 'Final exam';
-  const ch = us.map(o => o.chapter).filter(Boolean); if (ch.length) return (ch.length > 1 ? 'Chapters ' : 'Chapter ') + ch.join(' & ');
+  if (us.length && us.every(o => o.reading)) return us.map(o => o.reading).join(' & ');
+  const ch = us.map(o => o.chapter).filter(Boolean); if (ch.length) return (ch.length > 1 ? 'Drive Right Chapters ' : 'Drive Right Chapter ') + ch.join(' & ');
   return us.map(o => o.label).join(' & '); };
 // School-wide days with no class (holiday breaks), set in Settings: [{ from, to, label }]
 const NO_CLASS = () => (Array.isArray(S.settings.no_class_dates) ? S.settings.no_class_dates : []).filter(r => r && r.from);
@@ -2899,7 +2900,7 @@ PAGES.settings = async () => {
       ${txt('no_class', 'One per line: a date or a range, then a name (e.g. <code>2026-12-24 to 2027-01-04 Holiday break</code>)', NO_CLASS().map(r => `${r.from}${r.to && r.to !== r.from ? ' to ' + r.to : ''} ${r.label || ''}`.trim()).join('\n'), 'rows="4"')}
       <div class="small muted mb">Changing this doesn't move classes that are already scheduled — use a class's Schedule tab for those.</div>
       ${isAdmin()?'<button class="btn p">Save no-class dates</button>':''}</form></div></div>
-    <div class="card mt"><div class="hd"><h3>Curriculum</h3><span class="small muted">Classes, chapters, tests and NH Driver's Manual coverage</span><span class="sp"></span><a class="btn sm" href="#/questions">Question bank</a><a class="btn sm p" href="#/curriculum">${ic('book')}Open curriculum builder</a></div><div class="bd small">Build and edit course curricula. Every curriculum must cover the whole NH Driver's Manual before it can be published, and a published version is locked so class records never change.</div></div>
+    <div class="card mt"><div class="hd"><h3>Curriculum</h3><span class="small muted">Classes, chapters, tests and Drive Right coverage</span><span class="sp"></span><a class="btn sm" href="#/questions">Question bank</a><a class="btn sm p" href="#/curriculum">${ic('book')}Open curriculum builder</a></div><div class="bd small">Build and edit course curricula. Every curriculum must cover the whole NH Driver's Manual before it can be published, and a published version is locked so class records never change.</div></div>
     ${isAdmin() ? `<div class="card mt"><div class="hd"><h3>Records (kept 5 years)</h3></div><div class="bd small">
       <p>NH rule Saf-C 3114.05 requires every driver-education record to be kept for at least <b>5 years</b>. The app enforces this: student records, attendance, grades, drive logs, documents, green cards and payments can't be deleted until they're 5 years old — only archived. Lost or destroyed records must be reported to the DMV right away (Saf-C 3114.03).</p>
       <p>For an extra off-site copy, download the records file once a month and keep it somewhere safe.</p>
@@ -2945,17 +2946,18 @@ PAGES.settings = async () => {
 };
 
 /* ================= CURRICULUM BUILDER + QUESTION BANK ================= */
-// Manual = NH Driver's Manual (DSMV 360, Rev. 11/25). Leaves = subsections, plus sections with none (Sec 12).
+// The textbook: Drive Right (17 chapters). manual_sections holds its chapters (top) and lessons (leaves, e.g. 2.1).
+const BOOK = 'Drive Right';
 let MANUAL = [];
 async function loadManual() { if (!MANUAL.length) MANUAL = must(await sb.from('manual_sections').select('*').order('sort')); return MANUAL; }
 const manLeaves = () => MANUAL.filter(m => !MANUAL.some(c => c.parent_id === m.id));
 const manTop = () => MANUAL.filter(m => !m.parent_id);
 const manKids = (id) => MANUAL.filter(m => m.parent_id === id);
-const secTitle = (id) => { const m = MANUAL.find(x => x.id === id); return m ? (m.parent_id ? `${m.id} ${m.title}` : `Sec ${m.id} · ${m.title} (all)`) : id; };
+const secTitle = (id) => { const m = MANUAL.find(x => x.id === id); return m ? (m.parent_id ? `${m.id} ${m.title}` : `Ch ${m.id} · ${m.title} (all)`) : id; };
 const refCovers = (ref, leaf) => ref === leaf.id || ref === leaf.parent_id;
 const coverageOf = (units) => manLeaves().map(l => ({ ...l, classes: [...new Set(units.filter(u => (u.refs||[]).some(r => refCovers(r, l))).map(u => u.class_no))].sort((a,b) => a-b) }));
-// a question belongs to a unit when the unit covers its section (Sec 12 "Test Your Knowledge" = the whole bank)
-const qMatches = (u, q) => (u.refs||[]).some(r => r === '12' || r === q.section_id || r === String(q.section_id).split('.')[0]);
+// a question belongs to a unit when the unit covers its lesson (or the lesson's whole chapter)
+const qMatches = (u, q) => (u.refs||[]).some(r => r === q.section_id || r === String(q.section_id).split('.')[0]);
 const VER_BADGE = { draft:['amber','Draft — not used yet'], published:['green','Published'], retired:['','Retired'], legacy:['green','In use'] };
 const curTabs = (k) => `<div class="tabs"><a class="${k==='c'?'on':''}" href="#/curriculum">Curriculum</a><a class="${k==='q'?'on':''}" href="#/questions">Question bank</a><a class="${k==='s'?'on':''}" href="#/study">Student study guide</a></div>`;
 
@@ -3011,16 +3013,16 @@ PAGES.curriculum = async (cid, vid) => {
 
   const ed = pg.querySelector('#ed'), cov = pg.querySelector('#cov');
   const nos = () => [...new Set(units.map(u => u.class_no))].sort((a,b) => a-b);
-  const chips = (u) => (u.refs||[]).length ? u.refs.slice().sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)).map(r => `<span class="mchip">${esc(secTitle(r))}</span>`).join('') : '<span class="small muted">No manual sections tagged yet</span>';
+  const chips = (u) => (u.refs||[]).length ? u.refs.slice().sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)).map(r => `<span class="mchip">${esc(secTitle(r))}</span>`).join('') : '<span class="small muted">No Drive Right lessons tagged yet</span>';
 
   function drawCov() {
     const c = coverageOf(units), done = c.filter(x => x.classes.length).length, miss = c.filter(x => !x.classes.length);
-    cov.innerHTML = `<div class="card cov"><div class="hd"><h3>Manual coverage</h3><span class="sp"></span><span class="badge ${miss.length?'red':'green'}">${done} / ${c.length}</span></div>
+    cov.innerHTML = `<div class="card cov"><div class="hd"><h3>Drive Right coverage</h3><span class="sp"></span><span class="badge ${miss.length?'red':'green'}">${done} / ${c.length}</span></div>
       <div class="bd np covlist">${manTop().map(t => { const ls = c.filter(x => x.section_no === t.section_no); const ok = ls.every(x => x.classes.length);
-        return `<details class="covsec" ${ok?'':'open'}><summary><i class="dot" style="background:${ok?'var(--green)':'var(--red)'}"></i><b>Sec ${t.id}</b> ${esc(t.title)} <span class="small muted">${ls.filter(x=>x.classes.length).length}/${ls.length}</span></summary>
+        return `<details class="covsec" ${ok?'':'open'}><summary><i class="dot" style="background:${ok?'var(--green)':'var(--red)'}"></i><b>Ch ${t.id}</b> ${esc(t.title)} <span class="small muted">${ls.filter(x=>x.classes.length).length}/${ls.length}</span></summary>
           ${ls.map(l => `<div class="covl ${l.classes.length?'ok':'no'}"><span>${l.parent_id ? esc(l.id) + ' ' : ''}${esc(l.title)}</span><b>${l.classes.length ? 'Class ' + l.classes.join(', ') : 'Not covered'}</b></div>`).join('')}</details>`; }).join('')}</div>
-      <div class="ft">${miss.length ? `<div class="alert red small"><span><b>${miss.length} part${miss.length>1?'s':''} of the manual not covered:</b> ${miss.slice(0,8).map(m => esc(m.id + ' ' + m.title)).join(', ')}${miss.length>8?` and ${miss.length-8} more`:''}.</span></div>` : '<div class="alert blue small"><span>Every section of the NH Driver\'s Manual is covered.</span></div>'}
-        ${editable ? `<button class="btn p big" id="pub" style="width:100%" ${miss.length?'disabled':''}>${miss.length ? 'Cover the whole manual to publish' : 'Publish this version'}</button>` : ''}</div></div>`;
+      <div class="ft">${miss.length ? `<div class="alert red small"><span><b>${miss.length} lesson${miss.length>1?'s':''} of Drive Right not covered:</b> ${miss.slice(0,8).map(m => esc(m.id + ' ' + m.title)).join(', ')}${miss.length>8?` and ${miss.length-8} more`:''}.</span></div>` : '<div class="alert blue small"><span>Every lesson of Drive Right is covered.</span></div>'}
+        ${editable ? `<button class="btn p big" id="pub" style="width:100%" ${miss.length?'disabled':''}>${miss.length ? 'Cover the whole book to publish' : 'Publish this version'}</button>` : ''}</div></div>`;
     const pub = cov.querySelector('#pub'); if (pub && !miss.length) pub.onclick = () => modal({ title:`Publish version ${ver.version_no}?`, submit:'Publish',
       body:`<p>Publishing locks this version so the records of every class that uses it never change. To change it later you'll make a new version.</p>${vers.some(v => v.status==='published') ? '<p class="small muted">The current published version will be retired. Classes already using it keep it.</p>' : ''}`,
       onSubmit: async () => { must(await sb.rpc('publish_curriculum_version', { vid: ver.id })); toast('Published'); route(); } });
@@ -3035,9 +3037,9 @@ PAGES.curriculum = async (cid, vid) => {
             ${editable ? `<button class="btn sm g" data-up="${n}" ${i===0?'disabled':''} title="Move up">↑</button><button class="btn sm g" data-dn="${n}" ${i===list.length-1?'disabled':''} title="Move down">↓</button><button class="btn sm" data-addu="${n}">${ic('plus')}Topic</button><button class="btn sm d" data-delc="${n}">Delete</button>` : ''}</div>
           ${us.map(u => editable ? `<div class="unit" data-seq="${u.seq}">
               <div class="fr"><label class="f"><span>Topic (short — used on attendance &amp; tests)</span><input class="i" data-f="label" value="${esc(u.label)}" maxlength="40"></label><label class="f"><span>Title</span><input class="i" data-f="title" value="${esc(u.title||'')}"></label></div>
-              <div class="f"><span>NH Driver's Manual sections</span><div class="mchips">${chips(u)}<button type="button" class="btn sm" data-pick="${u.seq}">${ic('book')}Pick sections…</button></div></div>
+              <div class="f"><span>Drive Right lessons</span><div class="mchips">${chips(u)}<button type="button" class="btn sm" data-pick="${u.seq}">${ic('book')}Pick lessons…</button></div></div>
               <div class="row"><label class="chk"><input type="checkbox" data-f="has_test" ${u.has_test?'checked':''}> Test</label><label class="small row" style="gap:6px"><input class="i" type="number" min="0" data-f="questions" value="${u.questions||0}" style="width:80px"> questions</label><label class="chk"><input type="checkbox" data-f="is_final" ${u.is_final?'checked':''}> Final exam</label><span class="sp"></span>${us.length>1?`<button type="button" class="btn sm g d" data-delu="${u.seq}">Remove topic</button>`:''}</div>
-              <div class="fr"><label class="f"><span>Reading assignment (students see this)</span><textarea class="i" data-f="reading" rows="2" placeholder="e.g. Manual pages 14–16">${esc(u.reading||'')}</textarea></label><label class="f"><span>Teacher notes (staff only)</span><textarea class="i" data-note="${u.seq}" rows="2">${esc(notes[u.seq]||'')}</textarea></label></div>
+              <div class="fr"><label class="f"><span>Reading assignment (students see this)</span><textarea class="i" data-f="reading" rows="2" placeholder="e.g. Drive Right Ch 4, pp. 63–77">${esc(u.reading||'')}</textarea></label><label class="f"><span>Teacher notes (staff only)</span><textarea class="i" data-note="${u.seq}" rows="2">${esc(notes[u.seq]||'')}</textarea></label></div>
             </div>` : `<div class="unit ro"><div class="b">${esc(u.label)}${u.title?` <span class="muted">— ${esc(u.title)}</span>`:''}</div><div class="mchips">${chips(u)}</div>
               <div class="small muted">${u.has_test ? `${u.is_final?'Final exam':'Test'} · ${u.questions} questions` : 'No test'}${u.reading?` · 📖 ${esc(u.reading)}`:''}</div>${isStaff() && notes[u.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(notes[u.seq])}</div>` : ''}</div>`).join('')}
         </div>`; }).join('') : '<div class="empty">No classes yet. Tap “Add class”.</div>'}</div></div>`;
@@ -3091,10 +3093,10 @@ PAGES.curriculum = async (cid, vid) => {
   }
   function pickSections(u) {
     const has = new Set(u.refs);
-    modal({ title:`Manual sections — ${u.label}`, wide:true, submit:'Save sections',
-      body:`<p class="small muted">Tick a whole section, or just the parts this class covers. Other classes that already cover a part are shown in grey.</p>
+    modal({ title:`Drive Right lessons — ${u.label}`, wide:true, submit:'Save lessons',
+      body:`<p class="small muted">Tick a whole chapter, or just the lessons this class covers. Other classes that already cover a lesson are shown in grey.</p>
         <div class="mpick">${manTop().map(t => { const kids = manKids(t.id); const covElse = (id) => units.filter(x => x.seq !== u.seq && x.refs.some(r => r === id || (MANUAL.find(m=>m.id===id)?.parent_id === r))).map(x => x.class_no);
-          return `<div class="mps"><label class="chk b"><input type="checkbox" data-sec="${t.id}" ${has.has(t.id)?'checked':''}> Sec ${t.id} · ${esc(t.title)}${kids.length?'':' <span class="small muted">(no subsections)</span>'}</label>
+          return `<div class="mps"><label class="chk b"><input type="checkbox" data-sec="${t.id}" ${has.has(t.id)?'checked':''}> Ch ${t.id} · ${esc(t.title)}${kids.length?'':' <span class="small muted">(no lessons)</span>'}</label>
             ${kids.length ? `<div class="mpk">${kids.map(k => { const o = covElse(k.id); return `<label class="chk"><input type="checkbox" data-sub="${k.id}" data-par="${t.id}" ${has.has(k.id)||has.has(t.id)?'checked':''}> ${esc(k.id)} ${esc(k.title)}${o.length?` <span class="small muted">· Class ${[...new Set(o)].join(', ')}</span>`:''}</label>`; }).join('')}</div>` : ''}</div>`; }).join('')}</div>`,
       onOpen: (f) => {
         f.querySelectorAll('[data-sec]').forEach(c => c.onchange = () => f.querySelectorAll(`[data-par="${c.dataset.sec}"]`).forEach(k => k.checked = c.checked));
@@ -3133,28 +3135,28 @@ PAGES.questions = async (secId) => {
   await loadManual();
   const qs = must(await sb.from('question_bank').select('*').order('created_at'));
   qs.sort((a,b) => (MANUAL.find(m=>m.id===a.section_id)?.sort||0) - (MANUAL.find(m=>m.id===b.section_id)?.sort||0) || (a.source_no||999) - (b.source_no||999));
-  const secOpts = manTop().flatMap(t => [[t.id, `Sec ${t.id} · ${t.title}`]].concat(manKids(t.id).map(k => [k.id, `   ${k.id} ${k.title}`])));
+  const secOpts = manTop().flatMap(t => [[t.id, `Ch ${t.id} · ${t.title}`]].concat(manKids(t.id).map(k => [k.id, `   ${k.id} ${k.title}`])));
   const inSec = (q, s) => !s || q.section_id === s || String(q.section_id).split('.')[0] === s;
   const review = qs.filter(q => q.answer_status === 'needs_review' && q.active).length;
   pg.innerHTML = curTabs('q') + `
-    ${review ? `<div class="alert small"><span><b>${review} answer${review>1?'s':''} still need a teacher's approval.</b> The manual's 100 questions come without answers, so the answers were drafted from the manual text. Teachers: tap a question, check the answer against the manual (edit it if needed), and tick “Answer approved”. Students only see approved questions in their Study guide.</span></div>` : `<div class="alert blue small"><span>Every answer is approved — students see all of them in their Study guide.</span></div>`}
-    <div class="card"><div class="hd"><select class="i" id="qs" style="max-width:340px">${[['','All sections']].concat(secOpts).map(([v,l]) => `<option value="${esc(v)}" ${v===(secId||'')?'selected':''}>${esc(l)}</option>`).join('')}</select>
+    ${review ? `<div class="alert small"><span><b>${review} answer${review>1?'s':''} still need a teacher's approval.</b> These Drive Right review questions come with drafted answers. Teachers: tap a question, check the answer against the book (edit it if needed), and tick “Answer approved”. Students only see approved questions in their Study guide.</span></div>` : `<div class="alert blue small"><span>Every answer is approved — students see all of them in their Study guide.</span></div>`}
+    <div class="card"><div class="hd"><select class="i" id="qs" style="max-width:340px">${[['','All chapters']].concat(secOpts).map(([v,l]) => `<option value="${esc(v)}" ${v===(secId||'')?'selected':''}>${esc(l)}</option>`).join('')}</select>
       <input class="i" id="qf" placeholder="Search…" style="max-width:220px"><span class="sp"></span>${isMgr() ? `<button class="btn sm p" id="qa">${ic('plus')}Add question</button>` : ''}</div>
       <div class="bd np tw" id="ql"></div></div>`;
   const ql = pg.querySelector('#ql'), qsel = pg.querySelector('#qs'), qf = pg.querySelector('#qf');
   const drawQ = () => { const s = qsel.value, f = qf.value.trim().toLowerCase();
     const list = qs.filter(q => inSec(q, s) && (!f || (q.prompt + ' ' + (q.answer||'')).toLowerCase().includes(f)));
-    ql.innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Section</th><th>Question</th><th>Answer</th><th></th></tr></thead><tbody>${list.map(q => `<tr class="${isStaff()?'click':''} ${q.active?'':'muted'}" data-q="${q.id}">
-      <td class="small"><span class="badge blue">${esc(q.section_id)}</span>${q.source==='manual_s12'?`<div class="muted">Manual #${q.source_no}</div>`:''}</td>
+    ql.innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Lesson</th><th>Question</th><th>Answer</th><th></th></tr></thead><tbody>${list.map(q => `<tr class="${isStaff()?'click':''} ${q.active?'':'muted'}" data-q="${q.id}">
+      <td class="small"><span class="badge blue">${esc(q.section_id)}</span>${q.source==='drive_right'?`<div class="muted">Drive Right</div>`:''}</td>
       <td>${esc(q.prompt)}${q.active?'':' <span class="badge">Hidden</span>'}</td><td class="small">${esc(q.answer||'—')}</td>
       <td>${q.answer_status==='reviewed'?`<span class="badge green">Approved</span>${q.reviewed_by?`<div class="sub">${esc(staffName(q.reviewed_by))}</div>`:''}`:'<span class="badge amber">Needs approval</span>'}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No questions here yet.</div>';
     if (isStaff()) ql.querySelectorAll('[data-q]').forEach(r => r.onclick = () => qForm(qs.find(x => x.id === r.dataset.q))); };
   qsel.onchange = () => { history.replaceState(null, '', `#/questions${qsel.value ? '/' + qsel.value : ''}`); drawQ(); }; qf.oninput = drawQ;
   const qForm = (q = {}) => modal({ title: q.id ? 'Edit question' : 'Add question', wide:true, submit:'Save',
-    body:`${sel('section_id','Manual section', secOpts, q.section_id || qsel.value || '5.1')}${txt('prompt','Question', q.prompt||'', 'rows="3" required')}${txt('answer','Answer', q.answer||'', 'rows="2"')}
-      <div class="small muted mb">Check it in the manual: <a href="${manualHref(q.section_id)}" target="_blank">open section ${esc(q.section_id || '')}</a></div>
+    body:`${sel('section_id','Drive Right lesson', secOpts, q.section_id || qsel.value || '1.1')}${txt('prompt','Question', q.prompt||'', 'rows="3" required')}${txt('answer','Answer', q.answer||'', 'rows="2"')}
+      ${q.section_id ? `<div class="small muted mb">Check it in Drive Right: ${esc(bookRef(q.section_id))}</div>` : ''}
       <div class="row">${chk('reviewed','Answer approved (students will see it)', q.answer_status==='reviewed')}${isMgr() ? chk('active','Use in quizzes', q.id ? q.active : true) : ''}</div>
-      ${q.source==='manual_s12' ? `<div class="small muted">Question #${q.source_no} from the manual's “Test Your Knowledge” section — it can be hidden but not deleted.</div>` : ''}
+      ${q.source==='drive_right' ? `<div class="small muted">Drive Right review question — it can be hidden but not deleted.</div>` : ''}
       ${q.id && q.source==='custom' && isMgr() ? `<button type="button" class="btn sm d mt" id="qdel">Delete question</button>` : ''}`,
     onOpen: (f, close) => { const del = f.querySelector('#qdel'); if (del) del.onclick = async () => { if (!confirm('Delete this question?')) return; try { must(await sb.from('question_bank').delete().eq('id', q.id)); close(); toast('Deleted'); route(); } catch (e) { toast(friendly(e), true); } }; },
     onSubmit: async (d) => { if (!d.prompt.trim()) throw new Error('Type the question.');
@@ -3170,7 +3172,7 @@ PAGES.questions = async (secId) => {
 };
 
 
-// ---------- Teach: tonight's lesson plan, one expandable section per part of the manual ----------
+// ---------- Teach: tonight's lesson plan, one expandable section per Drive Right lesson ----------
 // whole-section refs open up into their subsections; teachers tick points as they cover them (saved on this device)
 const leavesOf = (refs) => { const out = []; (refs||[]).forEach(r => { const kids = manKids(r); (kids.length ? kids.map(k => k.id) : [r]).forEach(id => { if (!out.includes(id)) out.push(id); }); });
   return out.sort((a,b) => (MANUAL.find(m=>m.id===a)?.sort||0) - (MANUAL.find(m=>m.id===b)?.sort||0)); };
@@ -3183,16 +3185,16 @@ function lessonPlanHtml(units, sid, notes, qs) {
     const leaves = leavesOf(o.refs);
     const secs = leaves.map(id => { const m = MANUAL.find(x => x.id === id); if (!m) return '';
       const top = m.parent_id ? MANUAL.find(x => x.id === m.parent_id) : m; const pts = Array.isArray(m.points) ? m.points : [];
-      const myQs = id === '12' ? [] : (qs||[]).filter(q => q.section_id === id);
+      const myQs = (qs||[]).filter(q => q.section_id === id);
       const n = pts.filter((_, i) => done[id + ':' + i]).length; total += pts.length; ticked += n;
       return `<details class="tsec" data-leaf="${esc(id)}"><summary><span class="tck ${n && n === pts.length ? 'all' : ''}" data-cnt="${esc(id)}">${n}/${pts.length}</span>
-          <span class="tt"><b>${m.parent_id ? esc(m.id) + ' ' : ''}${esc(m.title)}</b><span class="small muted">Sec ${esc(top.id)} · ${esc(top.title)}${m.page || top.page ? ' · p. ' + (m.page || top.page) : ''}</span></span></summary>
+          <span class="tt"><b>${m.parent_id ? esc(m.id) + ' ' : ''}${esc(m.title)}</b><span class="small muted">${BOOK} Ch ${esc(top.id)} · ${esc(top.title)}${m.page || top.page ? ' · p. ' + (m.page || top.page) : ''}</span></span></summary>
         <ul class="tpts">${pts.map((t, i) => `<li><label><input type="checkbox" data-pt="${esc(id)}:${i}" ${done[id + ':' + i] ? 'checked' : ''}><span>${esc(t)}</span></label></li>`).join('')}</ul>
         ${myQs.length ? `<div class="tq"><div class="small b">Check understanding</div><ol>${myQs.map(q => `<li>${esc(q.prompt)}<div class="small muted">Answer: ${esc(q.answer || '—')}</div></li>`).join('')}</ol></div>` : ''}
-        ${id === '12' ? `<div class="tq small"><a href="#/questions">Open the question bank</a> for all 100 review questions.</div>` : ''}</details>`; }).join('');
-    return `<div class="lp-unit"><div class="b lp-h">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}${o.title && !/^Textbook chapter/.test(o.title) ? ` <span class="muted">— ${esc(o.title)}</span>` : ''}</div>
+</details>`; }).join('');
+    return `<div class="lp-unit"><div class="b lp-h">${o.chapter && /^\d+$/.test(o.chapter) ? 'Chapter ' + esc(o.chapter) : esc(o.label)}${o.title && !/^Textbook chapter/.test(o.title) && o.title !== o.label ? ` <span class="muted">— ${esc(o.title)}</span>` : ''}</div>
       ${o.reading ? `<div class="small mt">📖 ${esc(o.reading)}</div>` : ''}${notes && notes[o.seq] ? `<div class="small mt"><b>Teacher notes:</b> ${esc(notes[o.seq])}</div>` : ''}
-      ${secs ? `<div class="tsecs">${secs}</div>` : `<div class="small muted mt">${isMgr() ? `This chapter isn't linked to NH Driver's Manual sections yet — <a href="#/curriculum">tag it in Curriculum</a> so its teaching points show here.` : 'No manual sections are linked to this chapter yet.'}</div>`}
+      ${secs ? `<div class="tsecs">${secs}</div>` : `<div class="small muted mt">${isMgr() ? `This class isn't linked to Drive Right lessons yet — <a href="#/curriculum">tag it in Curriculum</a> so its teaching points show here.` : 'No Drive Right lessons are linked to this class yet.'}</div>`}
       <div class="small muted mt">${o.has_test ? `${o.is_final ? 'Final exam' : 'Quiz at the end'} · ${o.questions} questions` : 'No quiz for this one'}</div></div>`; }).join('');
   return (total ? `<div class="row lp-bar"><span class="small"><b id="lpdone">${ticked}</b> of ${total} points covered</span><span class="sp"></span><button type="button" class="btn sm g" id="lpopen">Expand all</button><button type="button" class="btn sm g" id="lpclose">Collapse all</button></div>` : '') + body;
 }
@@ -3205,7 +3207,7 @@ function bindLessonPlan(root, sid) {
     if (cnt) { cnt.textContent = `${n}/${boxes.length}`; cnt.classList.toggle('all', n === boxes.length); }
     const d = root.querySelector('#lpdone'); if (d) d.textContent = root.querySelectorAll('[data-pt]:checked').length; });
 }
-// Class-night quiz: questions pulled from the bank for that night's manual sections.
+// Class-night quiz: questions pulled from the bank for that night's Drive Right lessons.
 async function quizModal(units, title) {
   await loadManual();
   const qs = must(await sb.from('question_bank').select('*').eq('active', true));
@@ -3216,8 +3218,8 @@ async function quizModal(units, title) {
   const list = () => pick.map((q, i) => `<li><b>${esc(q.prompt)}</b><div class="small muted">Answer: ${esc(q.answer||'—')}${q.answer_status==='reviewed'?'':' <span class="badge amber">needs review</span>'}</div></li>`).join('');
   const untagged = units.every(u => !(u.refs||[]).length);
   modal({ title: `Quiz — ${title}`, wide:true, submit:'Print quiz',
-    body: untagged ? `<div class="alert"><span>This class's topics aren't tagged with NH Driver's Manual sections yet, so no questions can be pulled. An Admin or Office user can tag them under <a href="#/curriculum">Curriculum</a>.</span></div>`
-      : `<p class="small muted">${pool.length} question${pool.length===1?'':'s'} in the bank match tonight's manual sections${pool.length < want ? ` — fewer than the ${want} this test calls for. Add more under <a href="#/questions">Question bank</a>.` : `; ${want} picked at random.`}</p>
+    body: untagged ? `<div class="alert"><span>This class's topics aren't tagged with Drive Right lessons yet, so no questions can be pulled. An Admin or Office user can tag them under <a href="#/curriculum">Curriculum</a>.</span></div>`
+      : `<p class="small muted">${pool.length} question${pool.length===1?'':'s'} in the bank match tonight's Drive Right lessons${pool.length < want ? ` — fewer than the ${want} this test calls for. Add more under <a href="#/questions">Question bank</a>.` : `; ${want} picked at random.`}</p>
         <div class="row mb"><button type="button" class="btn sm" id="qshuf">Shuffle</button><button type="button" class="btn sm" id="qkey">Print answer key</button></div><ol class="qlist" id="qli">${list()}</ol>`,
     onOpen: (f) => { const sh = f.querySelector('#qshuf'); if (!sh) return;
       sh.onclick = () => { pick = shuffle(pool).slice(0, want); f.querySelector('#qli').innerHTML = list(); };
@@ -3227,12 +3229,12 @@ async function quizModal(units, title) {
 function printQuiz(pick, title, key) {
   printDoc(`${title} ${key ? 'answer key' : 'quiz'}`, `<div class="sh"><div><b>${esc(SN())}</b><br>${esc(title)}</div><div class="r">Name: ______________________<br>Date: ____________</div></div>
     <h1>${key ? 'ANSWER KEY' : 'QUIZ'}</h1><ol style="font-size:13px;line-height:1.5">${pick.map(q => `<li style="margin-bottom:14px">${esc(q.prompt)}${key ? `<div><b>${esc(q.answer||'')}</b></div>` : '<div style="border-bottom:1px solid #000;height:20px"></div>'}</li>`).join('')}</ol>
-    <div class="foot">Questions from the NH Driver's Manual (DSMV 360) question bank</div>`);
+    <div class="foot">Questions from the Drive Right question bank</div>`);
 }
 
-/* ---------- Study guide: follows the class's curriculum, reading from the NH Driver's Manual ---------- */
-const MANUAL_PDF = 'docs/nh-drivers-manual.pdf', MANUAL_OFFSET = 6;   // manual page 1 is page 7 of the PDF
-const manualHref = (sid) => { const m = MANUAL.find(x => x.id === String(sid)); return MANUAL_PDF + (m && m.page ? '#page=' + (m.page + MANUAL_OFFSET) : ''); };
+/* ---------- Study guide: follows the class's curriculum, reading from Drive Right (students use their own copy of the book) ---------- */
+const bookRef = (sid) => { const m = MANUAL.find(x => x.id === String(sid)); if (!m) return `${BOOK} ${sid}`;
+  return m.parent_id ? `${BOOK} Lesson ${m.id} · ${m.title}${m.page ? ' · p. ' + m.page : ''}` : `${BOOK} Ch ${m.id} · ${m.title}${m.page ? ' · p. ' + m.page : ''}`; };
 function practice(el, qs, { title, stopAfter, onDone }) {
   let i = 0, right = 0, wrong = 0; const total = qs.length;
   const end = (stopped) => { const n = right + wrong;
@@ -3244,7 +3246,7 @@ function practice(el, qs, { title, stopAfter, onDone }) {
     onDone && onDone(right, n); };
   const draw = () => { if (i >= total) return end(false); const q = qs[i];
     el.innerHTML = `<div class="quiz"><div class="row"><div class="quiz-h">${esc(title)}</div><span class="sp"></span><span class="small muted">${i+1} of ${total} · ${right} right${stopAfter ? ` · ${wrong} missed (test ends at ${stopAfter})` : ''}</span></div>
-      <div class="quiz-q">${esc(q.prompt)}</div><div class="quiz-a" hidden><div class="small muted">Answer${q.answer_status && q.answer_status !== 'reviewed' ? ' <span class="badge amber">Draft — waiting for teacher approval (demo only)</span>' : ''}</div><b>${esc(q.answer)}</b><div class="small mt"><a href="${manualHref(q.section_id)}" target="_blank">Read it in the manual (section ${esc(q.section_id)})</a></div></div>
+      <div class="quiz-q">${esc(q.prompt)}</div><div class="quiz-a" hidden><div class="small muted">Answer${q.answer_status && q.answer_status !== 'reviewed' ? ' <span class="badge amber">Draft — waiting for teacher approval (demo only)</span>' : ''}</div><b>${esc(q.answer)}</b><div class="small mt muted">Review it: ${esc(bookRef(q.section_id))}</div></div>
       <div class="row mt" style="gap:8px"><button class="btn p" data-show>Show answer</button><button class="btn" data-r hidden>✓ I got it</button><button class="btn" data-w hidden>✗ I missed it</button><span class="sp"></span><button class="btn g sm" data-stop>Stop</button></div></div>`;
     el.querySelector('[data-show]').onclick = () => { el.querySelector('.quiz-a').hidden = false; el.querySelector('[data-show]').hidden = true; el.querySelector('[data-r]').hidden = false; el.querySelector('[data-w]').hidden = false; };
     el.querySelector('[data-r]').onclick = () => { right++; i++; draw(); };
@@ -3287,14 +3289,14 @@ PAGES.study = async (classArg) => {
       <div class="bd">
         ${missed ? `<div class="alert red small mb"><span>You missed this class. Turn in a 500-word essay on this chapter to your instructor, and study it here.</span></div>` : ''}
         ${verbal}
-        ${fin ? `<p>The final covers the whole manual. Take the practice test below — it works like the DMV knowledge test (40 questions, ends after 8 wrong). Retake it as many times as you like.</p>` : ''}
-        ${secs.length && !fin ? `<div class="sh">📖 Read in the NH Driver's Manual</div><div class="study-read">${secs.map(m => `<a href="${manualHref(m.id)}" target="_blank"><span class="badge">${esc(m.id)}</span> ${esc(m.title)} <span class="muted small">p. ${m.page}</span></a>`).join('')}</div>` : ''}
+        ${fin ? `<p>The final covers the whole Drive Right course. Take the practice test below — 40 questions, and it ends after 8 wrong, like the DMV knowledge test. Retake it as many times as you like.</p>` : ''}
+        ${secs.length && !fin ? `<div class="sh">📖 Read in Drive Right</div><div class="study-read">${secs.map(m => `<div><span class="badge">${esc(m.id)}</span> ${esc(m.title)} <span class="muted small">p. ${m.page}</span></div>`).join('')}</div>` : ''}
         ${pts.length && !fin ? `<details class="study-pts"><summary class="sh">⭐ Key points (${pts.reduce((a, m) => a + m.points.length, 0)})</summary>${pts.map(m => `<div class="small b mt">${esc(m.title)}</div><ul class="small">${m.points.map(t => `<li>${esc(t)}</li>`).join('')}</ul>`).join('')}</details>` : ''}
         ${allMine.length || fin ? `<div class="sh">✏️ ${fin ? 'Final practice test' : 'Practice questions'}</div>${fin ? `<div class="small muted mb">Random questions from everything covered in Classes 1–14${myQs.length >= 40 ? ' — a new mix every time' : ''}.</div>` : ''}${myQs.length ? `<button class="btn p" data-prac="${n}">${fin ? `Start practice test (${Math.min(40, myQs.length)} questions)` : `Practice ${myQs.length} question${myQs.length>1?'s':''}`}</button>` : `<div class="note"><div>${staff ? `No answers approved yet — <a href="#/questions">teachers approve them in the Question bank</a>.` : 'The practice questions open as soon as your teachers finish checking the answers.'}</div></div>`}${myQs.length && myQs.some(q => q.answer_status !== 'reviewed') ? `<div class="small amber mt">Demo: ${myQs.filter(q => q.answer_status !== 'reviewed').length} of these answers are drafts that a teacher hasn't approved yet. After go-live, students only see approved ones.</div>` : ''}<div class="mt" data-quiz="${n}"></div>` : ''}
         ${staff ? '' : `<div class="row mt"><span class="sp"></span><button class="btn ${p?.studied_at ? '' : 'p'} sm" data-done="${n}">${p?.studied_at ? 'Mark not studied' : '✓ Mark as studied'}</button></div>`}
       </div></details>`; };
   pg.innerHTML = (staff ? curTabs('s') + `<div class="row mb"><select class="i" id="csel" style="max-width:360px">${classes.map(c => `<option value="${c.id}" ${c.id===classId?'selected':''}>${esc(c.code)} · ${esc(c.locations?.name||'')}</option>`).join('')}</select><span class="sp"></span><span class="small muted">What students in this class see${pendingAll ? ` · ${pendingAll} answers waiting for approval` : ''}</span></div>` : '')
-    + `<div class="card mb"><div class="bd"><div class="row"><div><b>NH Driver's Manual study guide</b><div class="small muted">Follows ${staff ? 'the' : 'your'} class schedule. Every class is open, so you can read ahead or go back.</div></div><span class="sp"></span><a class="btn" href="${MANUAL_PDF}" target="_blank">${ic('file')}Open the manual</a></div>
+    + `<div class="card mb"><div class="bd"><div class="row"><div><b>Drive Right study guide</b><div class="small muted">Follows ${staff ? 'the' : 'your'} class schedule. Every class is open, so you can read ahead or go back.</div></div></div>
       ${staff ? '' : `<div class="mt">${bar(studied, nums.length)}<div class="small muted">${studied} of ${nums.length} classes studied</div></div>`}</div></div>`
     + (nums.length ? nums.map(card).join('') : '<div class="empty">No class schedule yet.</div>');
   const cs = pg.querySelector('#csel'); if (cs) cs.onchange = () => location.hash = '#/study/' + cs.value;
