@@ -488,7 +488,7 @@ function shell(title, actions='') {
       out += `<details class="ngrp" ${open || navOpen(it[3][0]) ? 'open' : ''} data-g="${esc(it[3][0])}"><summary class="${open?'on':''}">${ic(it[3][1])}${it[3][0]}<span class="chev">▾</span></summary>${kids.map(k => `<a href="#/${k[0]}" class="sub ${cur===k[0]?'on':''}">${k[1]}${cnt(k[0])}</a>`).join('')}</details>`; }
     return out; };
   $app.innerHTML = `<div class="shell">
-    <aside class="side"><div class="brand"><img src="logo.png" alt="${esc(SN())}">${''}</div>
+    <aside class="side"><a class="brand" href="#/" title="Reload the app" onclick="event.preventDefault(); location.replace(location.pathname + location.search + '#/'); location.reload();" style="display:block;cursor:pointer"><img src="logo.png" alt="${esc(SN())}"></a>
       <nav class="nav">${sideNav()}</nav>
       <div class="me"><div class="avatar">${initials(S.profile.full_name)}</div><div class="who" ${IMP()?'':'id="cpw" title="Change password" style="cursor:pointer"'}><b>${esc(S.profile.full_name)}</b><span>${ROLE_LABEL[S.profile.role]}</span></div>
       <button class="btn g sm" id="tsz" title="Text size">A<span style="font-size:1.25em">A</span></button><button class="btn g sm" id="so" title="Sign out">${ic('out')}</button></div></aside>
