@@ -1311,7 +1311,8 @@ PAGES.documents = async (tab = 'students', sub) => {
   const STATE_TABS = [['enrollee','Enrollee report'],['state','State reports'],['green','Green cards'],['records','State records']];
   if (!['students','classroom','school'].concat(isAdminRole() ? STATE_TABS.map(t => t[0]) : []).includes(tab)) tab = 'students';
   const pg = shell('Documents');
-  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents']].concat(isAdminRole() ? STATE_TABS : []);
+  // the Enrollee report (DSMV 99) lives inside the State reports tab, next to the Monthly report (DSMV 111)
+  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents']].concat(isAdminRole() ? STATE_TABS.filter(t => t[0] !== 'enrollee') : []);
   const due99 = S.counts.documents || 0;
   // State reports badge: DSMV 111 reports ready to print — one per class per month with a green card issued,
   // for last month (due now / past due) and this month (ready, not due yet)
@@ -1319,8 +1320,11 @@ PAGES.documents = async (tab = 'students', sub) => {
   if (isAdminRole()) { try { const m0 = localDate().slice(0,7), prev = addDays(m0 + '-01', -1).slice(0,7);
     const gcs = must(await sb.from('green_cards').select('issued_at, students(class_id)').eq('status','issued').gte('issued_at', toISO(prev + '-01','00:00')));
     ready111 = new Set(gcs.filter(g => g.students?.class_id).map(g => g.students.class_id + ':' + new Date(g.issued_at).toLocaleDateString('en-CA', { timeZone:'America/New_York' }).slice(0,7))).size; } catch (e) {} }
-  const tabBadge = (k) => k === 'enrollee' && due99 ? ` <span class="tabn red">${due99}</span>` : k === 'state' && ready111 ? ` <span class="tabn" title="DSMV 111 monthly reports ready to print (last month and this month)">${ready111}</span>` : '';
-  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}${tabBadge(k)}</a>`).join('')}</div><div id="dc"></div>`;
+  const nState = due99 + ready111;
+  const tabBadge = (k) => k === 'state' && nState ? ` <span class="tabn ${due99 ? 'red' : ''}" title="${due99} enrollee report${due99 === 1 ? '' : 's'} due · ${ready111} monthly report${ready111 === 1 ? '' : 's'} ready (last month and this month)">${nState}</span>` : '';
+  const isOn = (k) => tab === k || (k === 'state' && tab === 'enrollee');
+  const stateSeg = (tab === 'state' || tab === 'enrollee') ? `<div class="seg mb"><a class="${tab==='enrollee'?'on':''}" href="#/documents/enrollee">DSMV 99 — Enrollee report${due99 ? ` <span class="tabn red">${due99}</span>` : ''}</a><a class="${tab==='state'?'on':''}" href="#/documents/state">DSMV 111 — Monthly report${ready111 ? ` <span class="tabn">${ready111}</span>` : ''}</a></div>` : '';
+  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${isOn(k)?'on':''}" href="#/documents/${k}">${l}${tabBadge(k)}</a>`).join('')}</div>${stateSeg}<div id="dc"></div>`;
   const dc = pg.querySelector('#dc');
   await loadOutline();
   // classes this user can pick
@@ -1486,15 +1490,14 @@ PAGES.documents = async (tab = 'students', sub) => {
     const third = sess[2];
     const qp = new URLSearchParams(location.hash.split('?')[1]||''); const month = qp.get('m') || localDate().slice(0,7);
     let c111 = qp.get('c') || '';
-    dc.innerHTML = `<div class="grid g2">
-      <div class="card"><div class="hd"><h3>DSMV 99 — Enrollee Report</h3></div><div class="bd"><p class="small">Moved to its own tab, with every started class and its deadline.</p><a class="btn p" href="#/documents/enrollee">Open Enrollee report</a></div></div>
+    dc.innerHTML = `<div style="max-width:760px">
       <div class="card"><div class="hd"><h3>DSMV 111 — Driving School Monthly Report</h3></div><div class="bd">
         <p class="small">Every student in the chosen class who <b>completed</b> (green card issued) during the month, with DOB, address, phone, driving hours and certificate number. Follows the DMV form exactly (DSMV 111 Rev 3/22).</p>
         <label class="f"><span>Month</span><input class="i" type="month" id="mon" value="${month}" style="max-width:220px"></label>
         <label class="f"><span>Class</span><select class="i" id="c111" style="max-width:420px"></select></label>
         <div class="row"><button class="btn p" id="p111">Print DSMV 111</button></div>
         <div class="small mt muted" id="withc"></div></div></div></div>
-      <div class="small muted mt">Both reports print on the DMV's own form (DSMV 99 and DSMV 111, Rev. 3/22), filled in for you. Print double-sided.</div>`;
+      <div class="small muted mt">Prints on the DMV's own form (DSMV 111, Rev. 3/22), filled in for you. Print double-sided.</div>`;
     bindSel();
     const sel111 = dc.querySelector('#c111');
     const keepUrl = () => history.replaceState(null,'',`#/documents/state/${pickId||''}?m=${dc.querySelector('#mon').value}${c111?`&c=${c111}`:''}`);
