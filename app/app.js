@@ -2035,13 +2035,14 @@ PAGES.class = async (id, tab, sub, step) => {
       let lessonQs = []; try { lessonQs = must(await sb.from('question_bank').select('id,section_id,prompt,answer,answer_status').eq('active', true)); } catch (e) {}
       const lessonNotes = {}; try { must(await sb.from('unit_notes').select('*').in('unit_seq', tseqs.map(o => o.seq))).forEach(n => lessonNotes[n.unit_seq] = n.body); } catch (e) {}
       const absent = students.filter(x => tm.some(m => m.student_id === x.id && m.status === 'absent'));
-      ct.innerHTML = teachHead + sessCard + `<div class="card mb"><div class="hd"><h3>Tonight's lesson</h3></div><div class="bd">
+      let tres = []; try { tres = must(await sb.from('teach_resources').select('*').in('unit_label', tseqs.map(o => o.label)).order('sort')); } catch (e) {}
+      ct.innerHTML = teachHead + sessCard + teachGuideHtml(tseqs, tres, attDone) + `<div class="card mb"><div class="hd"><h3>Tonight's lesson</h3></div><div class="bd">
           ${tseqs.length ? lessonPlanHtml(tseqs, teachSess.id, lessonNotes, lessonQs) + (tseqs.some(o => (o.refs||[]).length) ? `<button type="button" class="btn mt" id="pquiz">${ic('file')}Print a quiz from the question bank</button>` : '') : '<div class="muted">No chapters are set for this class number.</div>'}
           ${teachSess.is_motorcycle ? '<div class="alert blue mt">Tonight includes the <b>45-minute motorcycle safety segment</b> (required by the state).</div>' : ''}
           ${teachSess.is_tractor_trailer ? '<div class="alert blue mt">Tonight includes the <b>45-minute tractor-trailer awareness segment</b> (required by the state).</div>' : ''}
           <div class="small mt">${attDone ? `<b>${here.length} of ${students.length}</b> students here.` : '<span class="red">Attendance hasn\'t been taken yet.</span>'}${absent.length ? ` Absent: ${absent.map(x => esc(sname(x))).join(', ')} — they'll owe a make-up essay.` : ''}</div></div>
         <div class="ft row"><span class="sp"></span>${testSeqs.length ? `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/quiz">Lesson done — record quiz grades</a>` : `<a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Lesson done — schedule drives</a>`}</div></div>`;
-      bindLessonPlan(ct, teachSess.id);
+      bindLessonPlan(ct, teachSess.id); bindTeachGuide(ct);
       const pq = ct.querySelector('#pquiz'); if (pq) pq.onclick = () => quizModal(tseqs, `Class ${teachSess.class_no} · ${classChapters(teachSess.class_no, id)}`);
       wireSess(); return;
     }
@@ -3207,6 +3208,24 @@ function bindLessonPlan(root, sid) {
     if (cnt) { cnt.textContent = `${n}/${boxes.length}`; cnt.classList.toggle('all', n === boxes.length); }
     const d = root.querySelector('#lpdone'); if (d) d.textContent = root.querySelectorAll('[data-pt]:checked').length; });
 }
+// ---------- Teach: teaching guide for the class night (the school's Drive Right tests, activities and answer keys) ----------
+// Files live in the private 'teach-resources' bucket (staff only). Grouped by title: student copy + answer key.
+function teachGuideHtml(units, res, attDone) {
+  const groups = []; res.forEach(r => { let g = groups.find(x => x.title === r.title); if (!g) groups.push(g = { title: r.title, kind: r.kind, unit: r.unit_label }); g[r.is_key ? 'key' : 'copy'] = r; });
+  const btns = (g) => `${g.copy ? `<button type="button" class="btn sm p" data-tr="${esc(g.copy.file_path)}">${ic('file')}Print for students</button>` : `<span class="badge amber" title="Upload a blank copy to print for students">No blank copy — key only</span>`}${g.key ? `<button type="button" class="btn sm" data-tr="${esc(g.key.file_path)}">Answer key</button>` : ''}`;
+  const item = (g) => `<div class="tg-i"><b>${esc(g.title)}</b><span class="sp"></span>${btns(g)}</div>`;
+  const acts = groups.filter(g => g.kind === 'activity'), tests = groups.filter(g => g.kind === 'test'), exam = groups.filter(g => g.kind === 'exam');
+  const nLess = leavesOf(units.flatMap(u => u.refs)).length;
+  const steps = [
+    `<li><b>Take attendance.</b> ${attDone ? '<span class="badge green">Done</span>' : '<span class="badge amber">Not yet</span>'}</li>`,
+    `<li><b>Teach tonight's lessons</b> — ${units.map(u => esc(u.label + (u.title && u.title !== u.label ? ' · ' + u.title : ''))).join(' & ')}${nLess ? ` (${nLess} lesson${nLess > 1 ? 's' : ''} in the checklist below)` : ''}.</li>`,
+    acts.length ? `<li><b>Class activities</b> — hand these out while you teach and go over the answers together:<div class="tg">${acts.map(item).join('')}</div></li>` : '',
+    tests.length ? `<li><b>Chapter test</b> — at the end of class${tests.filter(t => t.unit === tests[0].unit).length > 1 ? ' (use one version per chapter; A and B are interchangeable)' : ''}. Check it with the key and record the number wrong:<div class="tg">${tests.map(item).join('')}</div></li>` : '',
+    exam.length ? `<li><b>Final exam</b>:<div class="tg">${exam.map(item).join('')}</div></li>` : '',
+    `<li><b>Assign the reading</b> for next class and schedule drives.</li>` ].filter(Boolean);
+  return `<div class="card mb"><div class="hd"><h3>Teaching guide</h3><span class="sp"></span><span class="small muted">Staff only · answer keys never go to students</span></div><div class="bd"><ol class="tguide">${steps.join('')}</ol></div></div>`;
+}
+function bindTeachGuide(root) { root.querySelectorAll('[data-tr]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('teach-resources', b.dataset.tr), '_blank'); } catch (e) { toast(friendly(e), true); } }); }
 // Class-night quiz: questions pulled from the bank for that night's Drive Right lessons.
 async function quizModal(units, title) {
   await loadManual();
