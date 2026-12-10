@@ -461,7 +461,7 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') { RECOVERY =
 /* ---------------- shell & routing ---------------- */
 function navItems() {
   const r = S.profile.role;
-  if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];
+  if (S.profile.role === 'parent') return [['billing','Payments','card']];   // parents only ever see payments
   if (!isStaff()) return [['home','Home','home']].concat((S.myStudents||[]).some(x => x.kind === 'driver_ed') ? [['study','Study','book']] : []).concat([['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']]);   // students never see payments
   const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['calendar','School calendar','cal'],['curriculum','Curriculum','book'],['slots','Availability','clock']];
   items.push(['payments','Payments','card']);
@@ -578,7 +578,7 @@ const passPct = () => Number(S.settings.passing_pct ?? 75);
 async function loadDocWait() { if (!isStaff()) { S.docWait = {}; return; } try { const rows = must(await sb.rpc('docs_waiting')); S.docWait = Object.fromEntries(rows.map(r => [r.student_id, r.missing])); } catch (e) { S.docWait = S.docWait || {}; } }
 window.scanDocs = async (sid) => { try { const st = must(await sb.from('students').select('*').eq('id', sid).single()); studentDocs(st, () => route()); } catch (e) { toast(friendly(e), true); } };
 const docTag = (sid) => { const m = (S.docWait||{})[sid]; return m && m.length ? docBubble(m) : ''; };
-// "Incomplete documents" bubble: tap to see exactly what's still missing (students, parents and staff all see it)
+// "Incomplete documents" bubble: tap to see exactly what's still missing (students and staff; parents only see payments)
 const docBubble = (missing, showDone) => missing && missing.length ? `<details class="docbub" onclick="event.stopPropagation()"><summary>Incomplete documents (${missing.length})</summary><ul>${missing.map(m => `<li>${esc(m)}</li>`).join('')}</ul><div class="small muted">Hand these to your classroom instructor.</div></details>` : (showDone ? '<span class="docbub ok">✓ All documents in</span>' : '');
 async function loadPay() { if (!isMgr()) { S.pay = {}; return; } try { const rows = must(await sb.rpc('payment_status')); S.pay = Object.fromEntries(rows.map(r => [r.student_id, r])); } catch (e) { S.pay = {}; } }
 function payBadge(sid, full) { if (!isMgr()) return ''; const p = (S.pay||{})[sid]; if (!p || p.status === 'none') return '';
@@ -1342,7 +1342,7 @@ PAGES.documents = async (tab = 'students', sub) => {
     const all = must(await sb.from('school_documents').select('*').order('sort').order('title'));
     const docs = all.filter(d => showArch ? d.archived_at : !d.archived_at); const nArch = all.filter(d => d.archived_at).length;
     const cats = [...new Set(all.map(d => d.category))];
-    dc.innerHTML = `<div class="note"><div><b>Generic documents for every classroom.</b> Students and parents see these under <b>Documents</b> in their app, each with the description below.${isMgr() ? ' Upload, edit the description, or change who can see each one.' : ''}</div></div>
+    dc.innerHTML = `<div class="note"><div><b>Generic documents for every classroom.</b> Students see these under <b>Documents</b> in their app, each with the description below. Parents don't — their app is payments only.${isMgr() ? ' Upload, edit the description, or change who can see each one.' : ''}</div></div>
       ${isMgr() ? `<div class="row mb"><span class="sp"></span><button class="btn p" id="up">${ic('plus')}Upload document</button></div>` : ''}
       ${docs.length ? schoolDocList(docs, true) : `<div class="card"><div class="empty">${showArch ? 'No archived documents.' : 'No school documents yet.'}</div></div>`}
       <div class="row small muted mt"><span>Kept for 5 years (NH Saf-C 3114.05). Archived ones are hidden, not deleted.</span><span class="sp"></span>${nArch||showArch?`<a href="#/documents/school${showArch?'':'?arch=1'}">${showArch?'Back to current documents':`Show archived (${nArch})`}</a>`:''}</div>`;
@@ -3310,8 +3310,10 @@ PAGES.study = async (classArg) => {
 };
 
 /* ---------- school documents: shared list for staff and portal ---------- */
-const SDOC_AUD = [['all','Students & parents'],['students','Students only'],['parents','Parents only'],['staff','Staff only']];
-const sdocAud = (a) => (SDOC_AUD.find(x => x[0] === a) || SDOC_AUD[0])[1];
+// Parents never see documents (their app is payments only). 'students'/'parents' are older values kept for display.
+const SDOC_AUD = [['all','Students & staff'],['staff','Staff only']];
+const SDOC_OLD = { students:'Students & staff', parents:'Staff only' };
+const sdocAud = (a) => SDOC_OLD[a] || (SDOC_AUD.find(x => x[0] === a) || SDOC_AUD[0])[1];
 function schoolDocList(docs, staff) {
   const cats = [...new Set(docs.map(d => d.category))];
   return cats.map(cat => `<div class="card mb"><div class="hd"><h3>${esc(cat)}</h3></div><div class="bd np">${docs.filter(d => d.category === cat).map(d => `
@@ -3598,7 +3600,7 @@ PAGES.billing = async () => {
   const [ch, pm] = await Promise.all([ sb.from('charges').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).then(must), sb.from('payments').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).then(must) ]);
   const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,x)=>a+Number(x.amount),0);
   let miss = []; try { miss = (must(await sb.rpc('my_missing_docs')).find(x => x.student_id === s.id) || {}).missing || []; } catch (e) {}
-  pg.innerHTML = `${s.kind==='driver_ed' ? `<div class="mb"><div class="small muted mb">${esc(s.first_name)}'s paperwork</div>${docBubble(miss, true)}</div>` : ''}${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : `<div class="card mb"><div class="bd row"><div><div class="small muted">Balance due</div><div style="font-size:28px;font-weight:700;color:${due>0?'var(--red)':'var(--green)'}">${money(Math.max(due,0))}</div></div><span class="sp"></span>${due<=0?'<span class="badge green">Paid in full</span>':'<span class="small muted">A parent can pay from their login.</span>'}</div></div>`}
+  pg.innerHTML = `${s.kind==='driver_ed' && S.profile.role !== 'parent' ? `<div class="mb"><div class="small muted mb">${esc(s.first_name)}'s paperwork</div>${docBubble(miss, true)}</div>` : ''}${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : `<div class="card mb"><div class="bd row"><div><div class="small muted">Balance due</div><div style="font-size:28px;font-weight:700;color:${due>0?'var(--red)':'var(--green)'}">${money(Math.max(due,0))}</div></div><span class="sp"></span>${due<=0?'<span class="badge green">Paid in full</span>':'<span class="small muted">A parent can pay from their login.</span>'}</div></div>`}
     <div class="grid g2"><div class="card"><div class="hd"><h3>Charges</h3></div><div class="bd np">${ch.length?`<table class="t">${ch.map(c=>`<tr><td>${esc(c.description||c.kind)}<div class="small muted">${fmtD(c.created_at)}</div></td><td>${c.status==='waived'?`<s>${money(c.amount)}</s> <span class="badge">Waived</span>`:money(c.amount)}</td></tr>`).join('')}</table>`:'<div class="empty">No charges.</div>'}</div></div>
     <div class="card"><div class="hd"><h3>Payments</h3></div><div class="bd np">${pm.length?`<table class="t">${pm.map(x=>`<tr><td>${money(x.amount)}${Number(x.fee)?`<div class="small muted">+ ${money(x.fee)} card fee</div>`:''}</td><td><span class="badge">${esc(x.method)}</span></td><td class="small muted">${fmtD(x.created_at)}</td></tr>`).join('')}</table>`:'<div class="empty">No payments yet.</div>'}</div></div></div>`;
   bindPayBox(pg, due, s.id);
