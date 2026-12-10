@@ -118,3 +118,11 @@ Bump the `?v=` numbers on `styles.css` and `app.js` in `app/app.html` with every
 - Class tabs: **Syllabus** (was "Schedule": class #, chapters, dates) and **Drives**: who still needs hours plus a week view of every instructor's availability and booked drives; tap a block to book. The Teach flow's last step shows the same view.
 - Students: **Request** shows every instructor's availability for the week (Available → request, 💬 Just ask → text the instructor).
 - **School calendar** (staff menu): every class night for the month, colored by classroom with a legend (colors in Settings → Classrooms). Tap a night to open it or **add a make-up student**. Booked make-ups (`makeup_bookings`) appear on that night's Attendance with a Make-up badge, take that night's quiz (graded into their own class's gradebook), see it on their Home screen, and get a reminder text (outbox kind `makeup`).
+
+## Busy-school drive calendar + full-size demo (0030)
+
+- **Book drive** (class Drives tab and the Teach flow's drives step) starts from the student: it lists only the open times that fit that student over the next 3 weeks, best matches first — their class instructors, then instructors near their town or at the same classroom, then everyone else. Days the student already drives are skipped (one drive a day). **Pick another time** opens the regular drive form.
+- The week calendar shows **one row per instructor × one column per day** with one-line chips (green open, yellow just ask, blue booked), up to 3 per cell then "+N more". The free part of a partly booked block is shown as open.
+- **Mine / My classroom / All** (teachers open on Mine; admin, office and developer on All), a **One instructor** picker, and **Open times only**. Choices are remembered per login on that device.
+- Phones show one day at a time with a day strip.
+- Run `0030_demo_full_school.sql` and redeploy `demo-data`. Demo loads and resets now build a full-size school (9 demo instructors, 5 classrooms, ~150 students, ~150 upcoming drives, 3 weeks of availability). On a demo that's already loaded, call `demo-data` once with `{"action":"scale"}`.

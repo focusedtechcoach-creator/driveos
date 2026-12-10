@@ -1,7 +1,8 @@
 // DriveOS — demo data for showcasing, and the one-way "Go live" that deletes it.
 // Actions:
 //   status   (Admin)                      → { demo_mode, went_live_at, counts }
-//   seed     (Admin, or the database's own private seed key) → loads the demo school
+//   seed     (Admin, or the database's own private seed key) → loads the demo school (full size: 9 demo instructors, 5 classrooms)
+//   scale    (Admin, or the seed key, demo mode only, once) → grows an already-loaded demo into the full-size school
 //   reset    (Developer, confirm: "RESET", demo mode only) → clears the sample school and loads it fresh (stays in demo mode)
 //   go_live  (Admin, confirm: "GO LIVE")  → deletes every demo record, file and demo login; demo mode can never be turned back on
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -16,15 +17,24 @@ const json = (body: unknown, status = 200) =>
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const BUCKETS = ["student-docs", "class-docs", "records"];
 
-const DEMO_USERS: Record<string, { name: string; role: string; phone: string }> = {
+const DEMO_USERS: Record<string, { name: string; role: string; phone: string; area?: string }> = {
   admin: { name: "Kelly Morgan", role: "office", phone: "(603) 555-0170" },
-  sarah: { name: "Sarah Cole", role: "instructor", phone: "(603) 555-0171" },
-  mike: { name: "Mike Russo", role: "instructor", phone: "(603) 555-0172" },
-  jen: { name: "Jen Alvarez", role: "instructor", phone: "(603) 555-0173" },
+  sarah: { name: "Sarah Cole", role: "instructor", phone: "(603) 555-0171", area: "Portsmouth / Rye" },
+  mike: { name: "Mike Russo", role: "instructor", phone: "(603) 555-0172", area: "Exeter / Stratham" },
+  jen: { name: "Jen Alvarez", role: "instructor", phone: "(603) 555-0173", area: "Dover / Durham" },
   ava: { name: "Ava Brooks", role: "student", phone: "(603) 555-0107" },
   dana: { name: "Dana Brooks", role: "parent", phone: "(603) 555-0147" },
   noah: { name: "Noah Evans", role: "student", phone: "(603) 555-0199" },
   laura: { name: "Laura Evans", role: "parent", phone: "(603) 555-0198" },
+};
+// 0030: the rest of a full-size school (9 demo instructors, 5 classrooms, ~140 students)
+const SCALE_USERS: Record<string, { name: string; role: string; phone: string; area?: string }> = {
+  lisa: { name: "Lisa Grant", role: "instructor", phone: "(603) 555-0174", area: "Portsmouth / Newington" },
+  tony: { name: "Tony Marino", role: "instructor", phone: "(603) 555-0175", area: "Dover / Somersworth" },
+  rachel: { name: "Rachel Kim", role: "instructor", phone: "(603) 555-0176", area: "Epping / Raymond" },
+  amanda: { name: "Amanda Fox", role: "instructor", phone: "(603) 555-0177", area: "Epping / Fremont / Nottingham" },
+  dan: { name: "Dan Pierce", role: "instructor", phone: "(603) 555-0178", area: "North Hampton / Hampton" },
+  chris: { name: "Chris Doyle", role: "instructor", phone: "(603) 555-0179", area: "Exeter / Brentwood / Kensington" },
 };
 
 async function setting(key: string) {
@@ -58,49 +68,76 @@ async function seed() {
   const { count } = await admin.from("students").select("*", { count: "exact", head: true });
   if ((count ?? 0) > 0) return json({ error: "Demo data is already loaded." }, 409);
 
-  // demo logins (random passwords nobody knows — use "Log in as" from Users to see each one)
-  const ids: Record<string, string> = {};
-  for (const [key, u] of Object.entries(DEMO_USERS)) {
-    const email = u.name.toLowerCase().replace(/\s+/g, ".") + "@example.com";
-    const { data: found } = await admin.from("profiles").select("id").ilike("email", email).maybeSingle();
-    if (found) { ids[key] = found.id; continue; }
-    const { data, error } = await admin.auth.admin.createUser({ email, password: crypto.randomUUID() + "Aa1!", email_confirm: true, user_metadata: { full_name: u.name } });
-    if (error) throw new Error(error.message);
-    const { error: pe } = await admin.from("profiles").insert({ id: data.user!.id, role: u.role, full_name: u.name, email, phone: u.phone, is_demo: true,
-      area: key === "sarah" ? "Portsmouth / Rye" : key === "mike" ? "Exeter / Stratham" : key === "jen" ? "Dover / Durham" : null });
-    if (pe) throw new Error(pe.message);
-    ids[key] = data.user!.id;
-  }
+  const ids = await demoUsers({ ...DEMO_USERS, ...SCALE_USERS });
   const { data: res, error } = await admin.rpc("seed_demo", { p: ids });
   if (error) throw new Error(error.message);
+  const { data: big, error: be } = await admin.rpc("seed_demo_scale", { p: ids });
+  if (be) throw new Error(be.message);
+  const n = await uploadDocs(ids, { Ben: ["contract", "consent"], Jack: ["family_10h"], Ryan: ["family_10h"], Zoe: ["consent"] });
 
-  // sample document photos (some students are missing a few, so the checklists look real)
-  const school = String((await setting("school_name")) ?? "Driving School");
-  const req = ((await setting("required_documents")) as any[]) || [];
-  const { data: studs } = await admin.from("students").select("id, first_name, last_name, kind, class_id").order("created_at");
-  const missing: Record<string, string[]> = { Ben: ["contract", "consent"], Jack: ["family_10h"], Ryan: ["family_10h"], Zoe: ["consent"] };
-  const jobs: Promise<unknown>[] = [];
-  let n = 0;
-  for (const s of studs || []) {
-    const docs = s.kind === "private" ? req.filter((d) => d.key === "birth_cert" || d.key === "contract") : req.filter((d) => !(missing[s.first_name] || []).includes(d.key));
-    for (const d of docs) {
-      const path = `${s.id}/${Date.now()}-${(n++).toString(36)}.svg`;
-      jobs.push((async () => {
-        const { error: ue } = await admin.storage.from("student-docs").upload(path, new Blob([sampleDoc(d.label, `${s.first_name} ${s.last_name}`, school, n)], { type: "image/svg+xml" }), { contentType: "image/svg+xml" });
-        if (!ue) await admin.from("student_documents").insert({ student_id: s.id, doc_key: d.key, label: d.label, file_path: path, mime: "image/svg+xml", uploaded_by: ids.mike });
-      })());
-    }
-  }
-  await Promise.all(jobs);
   // a class handout
+  const school = String((await setting("school_name")) ?? "Driving School");
   const { data: active } = await admin.from("classes").select("id").eq("status", "active").limit(1).maybeSingle();
   if (active) {
     const path = `${active.id}/${Date.now()}-handout.svg`;
     const { error: ce } = await admin.storage.from("class-docs").upload(path, new Blob([sampleDoc("Chapter 5 worksheet", "Sharing the road", school, 3)], { type: "image/svg+xml" }), { contentType: "image/svg+xml" });
     if (!ce) await admin.from("class_documents").insert({ class_id: active.id, title: "Chapter 5 worksheet", file_path: path, mime: "image/svg+xml", shared_with_students: true, uploaded_by: ids.mike });
   }
-  await admin.from("audit_log").insert({ actor: null, table_name: "settings", row_id: "demo_mode", action: "DEMO_LOADED", data: res });
-  return json({ ok: true, ...res, documents: n });
+  await admin.from("audit_log").insert({ actor: null, table_name: "settings", row_id: "demo_mode", action: "DEMO_LOADED", data: { ...res, ...big } });
+  return json({ ok: true, ...res, ...big, documents: n });
+}
+
+// 0030: grow a demo that's already loaded into the full-size school (once)
+async function scale() {
+  if ((await setting("demo_mode")) !== true) return json({ error: "The app is live. Demo data can't be loaded." }, 409);
+  const ids = await demoUsers({ ...DEMO_USERS, ...SCALE_USERS });
+  const { data: big, error } = await admin.rpc("seed_demo_scale", { p: ids });
+  if (error) throw new Error(error.message);
+  const n = await uploadDocs(ids, {});
+  await admin.from("audit_log").insert({ actor: null, table_name: "settings", row_id: "demo_mode", action: "DEMO_SCALED", data: big });
+  return json({ ok: true, ...big, documents: n });
+}
+
+// demo logins (random passwords nobody knows — use "Log in as" from Users to see each one)
+async function demoUsers(list: Record<string, { name: string; role: string; phone: string; area?: string }>) {
+  const ids: Record<string, string> = {};
+  for (const [key, u] of Object.entries(list)) {
+    const email = u.name.toLowerCase().replace(/\s+/g, ".") + "@example.com";
+    const { data: found } = await admin.from("profiles").select("id").ilike("email", email).maybeSingle();
+    if (found) { ids[key] = found.id; continue; }
+    const { data, error } = await admin.auth.admin.createUser({ email, password: crypto.randomUUID() + "Aa1!", email_confirm: true, user_metadata: { full_name: u.name } });
+    if (error) throw new Error(error.message);
+    const { error: pe } = await admin.from("profiles").insert({ id: data.user!.id, role: u.role, full_name: u.name, email, phone: u.phone, is_demo: true, area: u.area ?? null });
+    if (pe) throw new Error(pe.message);
+    ids[key] = data.user!.id;
+  }
+  return ids;
+}
+
+// sample document photos for students who have none yet (some are left missing a few, so the checklists look real)
+async function uploadDocs(ids: Record<string, string>, missing: Record<string, string[]>) {
+  const school = String((await setting("school_name")) ?? "Driving School");
+  const req = ((await setting("required_documents")) as any[]) || [];
+  const { data: studs } = await admin.from("students").select("id, first_name, last_name, kind, class_id").order("created_at");
+  const { data: have } = await admin.from("student_documents").select("student_id");
+  const done = new Set((have || []).map((r: any) => r.student_id));
+  const tasks: (() => Promise<unknown>)[] = [];
+  let n = 0, i = 0;
+  for (const s of (studs || []).filter((x: any) => !done.has(x.id))) {
+    i++;
+    const miss = missing[s.first_name] || (Object.keys(missing).length ? [] : i % 9 === 0 ? ["family_10h"] : i % 13 === 0 ? ["consent", "contract"] : []);
+    const docs = s.kind === "private" ? req.filter((d) => d.key === "birth_cert" || d.key === "contract") : req.filter((d) => !miss.includes(d.key));
+    for (const d of docs) {
+      const k = n++;
+      const path = `${s.id}/${Date.now()}-${k.toString(36)}.svg`;
+      tasks.push(async () => {
+        const { error: ue } = await admin.storage.from("student-docs").upload(path, new Blob([sampleDoc(d.label, `${s.first_name} ${s.last_name}`, school, k)], { type: "image/svg+xml" }), { contentType: "image/svg+xml" });
+        if (!ue) await admin.from("student_documents").insert({ student_id: s.id, doc_key: d.key, label: d.label, file_path: path, mime: "image/svg+xml", uploaded_by: ids.mike });
+      });
+    }
+  }
+  for (let a = 0; a < tasks.length; a += 25) await Promise.all(tasks.slice(a, a + 25).map((f) => f()));
+  return n;
 }
 
 async function removeAllFiles(bucket: string) {
@@ -127,7 +164,7 @@ Deno.serve(async (req) => {
     const b = await req.json().catch(() => ({}));
     const key = req.headers.get("x-demo-key");
     let viaKey = false;
-    if (key && b.action === "seed") {
+    if (key && (b.action === "seed" || b.action === "scale")) {
       const { data } = await admin.from("demo_control").select("seed_key").eq("id", 1).maybeSingle();
       viaKey = !!data && data.seed_key === key;
     }
@@ -142,6 +179,7 @@ Deno.serve(async (req) => {
       return json({ demo_mode: demo, went_live_at: await setting("went_live_at"), counts });
     }
     if (b.action === "seed") return await seed();
+    if (b.action === "scale") return await scale();
 
     if (b.action === "reset") {
       if (!me || me.role !== "developer") return json({ error: "Only the Developer can reset demo data." }, 403);

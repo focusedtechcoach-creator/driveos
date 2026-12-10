@@ -1001,55 +1001,159 @@ async function requestsView(el) {
 const AV_MODE = { book: ['Book me', 'Staff can book drives into it · students send a request'], ask: ['Just ask', 'Students text you first to ask for the time'] };
 const smsLink = (phone, body) => { const d = String(phone || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, ''); return d.length === 10 ? `sms:+1${d}?&body=${encodeURIComponent(body)}` : ''; };
 const hm2 = (iso) => { const [h, m] = new Date(iso).toLocaleTimeString('en-GB', { hour:'2-digit', minute:'2-digit', timeZone:TZ }).split(':').map(Number); return h * 60 + m; };
-/* Week calendar of every instructor's availability (+ booked drives for staff).
+/* Week calendar of instructors' availability (+ booked drives for staff), built to stay readable with 10+ instructors.
+   Staff on a wide screen: one row per instructor × one column per day, compact chips, "+N more" per cell.
+   Phones: one day at a time. Scope: Mine / My classroom / All (or one instructor), plus "Open times only".
    opts: { staff: bool, onBook(slot), onRequest(slot), onAsk(slot), only: instructorId } */
+const tShort = (a, b) => { const f = (iso) => { const m = hm2(iso), h = Math.floor(m / 60), mm = m % 60; return { t: `${(h + 11) % 12 + 1}${mm ? ':' + String(mm).padStart(2, '0') : ''}`, ap: h < 12 ? 'a' : 'p' }; };
+  const x = f(a), y = f(b); return x.ap === y.ap ? `${x.t}–${y.t}${y.ap}` : `${x.t}${x.ap}–${y.t}${y.ap}`; };
+const shortName = (s) => s ? `${s.first_name} ${(s.last_name || '')[0] || ''}.` : 'Drive';
+// the parts of an availability block still free after that instructor's booked drives (at least 1 hour each)
+function freeParts(o, drives, minMin = 60) {
+  let parts = [[+new Date(o.starts_at), +new Date(o.ends_at)]];
+  drives.filter(l => l.instructor_id === o.instructor_id).forEach(l => { const a = +new Date(l.starts_at), b = +new Date(l.ends_at);
+    parts = parts.flatMap(([s, e]) => (b <= s || a >= e) ? [[s, e]] : [[s, a], [b, e]].filter(([x, y]) => y > x)); });
+  const s0 = +new Date(o.starts_at), e0 = +new Date(o.ends_at);
+  return parts.filter(([s, e]) => e - s >= minMin * 60000).map(([s, e]) => ({ ...o, starts_at: new Date(s).toISOString(), ends_at: new Date(e).toISOString(), partial: s !== s0 || e !== e0 }));
+}
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+// instructors who teach at the same classroom locations as me (active / upcoming classes)
+async function myRoomInstructors() {
+  const me = S.profile.id;
+  const cls = must(await sb.from('classes').select('location_id,instructor_id,instructor_ids').in('status', ['active','upcoming']));
+  const mine = new Set(cls.filter(c => c.instructor_id === me || (c.instructor_ids || []).includes(me)).map(c => c.location_id).filter(Boolean));
+  const ids = new Set([me]); cls.filter(c => mine.has(c.location_id)).forEach(c => [c.instructor_id, ...(c.instructor_ids || [])].filter(Boolean).forEach(i => ids.add(i)));
+  return { ids, rooms: [...mine].map(id => S.locations?.find(l => l.id === id)?.name).filter(Boolean) };
+}
 async function availCalendar(el, opts = {}) {
+  const me = S.profile.id, key = (k) => `av_${k}_${me}`;
+  const canMine = opts.staff && teaches(S.profile);
   let wk = mondayOf(localDate()), who = opts.only || '';
+  let scope = opts.only ? 'one' : !opts.staff ? 'all' : lsGet(key('scope'), canMine && !isMgr() ? 'mine' : 'all');
+  if (!canMine && (scope === 'mine' || scope === 'room')) scope = 'all';
+  let openOnly = opts.staff && lsGet(key('open'), '0') === '1';
+  let day = null; const expanded = new Set(); let room = null;
+  const phone = () => window.matchMedia('(max-width:700px)').matches;
   const draw = async () => {
     const from = toISO(wk, '00:00'), to = toISO(addDays(wk, 7), '00:00');
-    el.innerHTML = '<div class="small muted">Loading…</div>';
+    if (!el.innerHTML) el.innerHTML = '<div class="small muted">Loading…</div>';
     let slots = [], drives = [];
     try {
       if (opts.staff) {
         [slots, drives] = await Promise.all([
           sb.from('open_slots').select('*').gte('ends_at', from).lt('starts_at', to).neq('status', 'closed').order('starts_at').then(must),
-          sb.from('lessons').select('id,instructor_id,starts_at,ends_at,status,student:students!lessons_student_id_fkey(first_name,last_name)').eq('status', 'scheduled').gte('starts_at', from).lt('starts_at', to).then(must) ]);
+          sb.from('lessons').select('id,instructor_id,starts_at,ends_at,status,pickup,student:students!lessons_student_id_fkey(first_name,last_name,city),observer:students!lessons_observer_id_fkey(first_name,last_name)').eq('status', 'scheduled').gte('starts_at', from).lt('starts_at', to).order('starts_at').then(must) ]);
+        if (scope === 'room' && !room) room = await myRoomInstructors();
       } else {
         slots = (must(await sb.rpc('portal_open_slots'))).filter(o => o.starts_at >= from && o.starts_at < to);
       }
     } catch (e) { el.innerHTML = `<div class="small red">${esc(friendly(e))}</div>`; return; }
-    const instrs = (opts.staff ? S.staff.filter(p => p.active && teaches(p)).map(p => [p.id, p.full_name]) : [...new Map(slots.map(o => [o.instructor_id, o.instructor]))]);
-    if (who) { slots = slots.filter(o => o.instructor_id === who); drives = drives.filter(l => l.instructor_id === who); }
-    const nameOf = (o) => o.instructor || staffName(o.instructor_id);
+    const allInstr = opts.staff ? S.staff.filter(p => p.active && teaches(p)).map(p => [p.id, p.full_name]) : [...new Map(slots.map(o => [o.instructor_id, o.instructor]))];
+    const inScope = scope === 'one' ? new Set([who]) : scope === 'mine' ? new Set([me]) : scope === 'room' ? room.ids : null;
+    const keep = (id) => !inScope || inScope.has(id);
+    const vSlots = slots.filter(o => keep(o.instructor_id)), vDrives = drives.filter(l => keep(l.instructor_id));
+    const nameOf = (id) => opts.staff ? staffName(id) : (slots.find(o => o.instructor_id === id)?.instructor || '');
     const days = [...Array(7)].map((_, i) => addDays(wk, i)), today = localDate();
-    const cards = (ds) => {
-      const items = [];
-      slots.filter(o => localDate(new Date(o.starts_at)) === ds).forEach(o => {
-        // staff: show the free part of a bookable block after booked drives are taken out
-        const taken = drives.filter(l => l.instructor_id === o.instructor_id && l.starts_at < o.ends_at && o.starts_at < l.ends_at);
-        items.push({ t: hm2(o.starts_at), html: `<button type="button" class="avb ${o.mode === 'ask' ? 'ask' : 'book'} ${o.status === 'booked' ? 'full' : ''}" data-sl="${o.id}">
-          <span class="tm">${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}</span><b>${esc(nameOf(o))}</b>
-          <span class="tg">${o.mode === 'ask' ? '💬 Just ask' : o.status === 'booked' ? 'Booked' : opts.staff ? '✓ Bookable' : 'Available'}${o.asked && !opts.staff ? ' · you asked' : ''}</span>
-          ${o.area ? `<span class="sub">${esc(o.area)}</span>` : ''}${o.note ? `<span class="sub">${esc(o.note)}</span>` : ''}
-          ${taken.length ? `<span class="sub">Booked: ${taken.map(l => `${fmtT(l.starts_at)}${l.student ? ' ' + esc(l.student.first_name) : ''}`).join(', ')}</span>` : ''}</button>` });
-      });
-      if (opts.staff) drives.filter(l => localDate(new Date(l.starts_at)) === ds && !slots.some(o => o.instructor_id === l.instructor_id && o.starts_at <= l.starts_at && l.ends_at <= o.ends_at))
-        .forEach(l => items.push({ t: hm2(l.starts_at), html: `<div class="avb drv"><span class="tm">${fmtT(l.starts_at)} – ${fmtT(l.ends_at)}</span><b>${esc(staffName(l.instructor_id))}</b><span class="tg">Drive${l.student ? ' · ' + esc(sname(l.student)) : ''}</span></div>` }));
-      return items.sort((a, b) => a.t - b.t).map(x => x.html).join('') || '<div class="avnone">—</div>';
-    };
-    el.innerHTML = `<div class="avhead"><button type="button" class="btn sm g" data-wk="-7">‹</button><b>Week of ${fmtDs(wk)}</b><button type="button" class="btn sm g" data-wk="7">›</button>
-        ${wk !== mondayOf(today) ? '<button type="button" class="btn sm g" data-wk="0">This week</button>' : ''}<span class="sp"></span>
-        ${opts.only ? '' : `<select class="i" id="avwho" style="width:auto"><option value="">All instructors</option>${instrs.map(([id, n]) => `<option value="${id}" ${id === who ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`}</div>
-      <div class="avkey small muted"><span><i class="k book"></i>${opts.staff ? 'Bookable — tap to book a drive' : 'Available — tap to request'}</span><span><i class="k ask"></i>Just ask — tap to text the instructor</span>${opts.staff ? '<span><i class="k drv"></i>Drive booked</span>' : ''}</div>
-      <div class="avweek">${days.map(ds => `<div class="avday ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''}"><div class="avdh">${fmtDs(ds)}</div>${cards(ds)}</div>`).join('')}</div>`;
-    el.querySelectorAll('[data-wk]').forEach(b => b.onclick = () => { const n = Number(b.dataset.wk); wk = n === 0 ? mondayOf(today) : addDays(wk, n); draw(); });
-    const ws = el.querySelector('#avwho'); if (ws) ws.onchange = () => { who = ws.value; draw(); };
-    el.querySelectorAll('[data-sl]').forEach(b => b.onclick = () => { const o = slots.find(x => x.id === b.dataset.sl); if (!o) return;
+    // every chip, by instructor and day
+    const items = {}; const put = (id, ds, x) => ((items[id] = items[id] || {})[ds] = (items[id][ds] || [])).push(x);
+    let nOpen = 0, nAsk = 0;
+    vSlots.forEach(o => {
+      const parts = opts.staff ? freeParts(o, drives) : (o.status === 'booked' ? [] : [o]);
+      parts.forEach(w => { const ds = localDate(new Date(w.starts_at)); if (w.mode === 'ask') nAsk++; else nOpen++;
+        put(o.instructor_id, ds, { t: hm2(w.starts_at), kind: w.mode === 'ask' ? 'ask' : 'book', slot: w,
+          label: tShort(w.starts_at, w.ends_at), what: w.mode === 'ask' ? '💬 Ask' : opts.staff ? 'Open' : 'Available',
+          tip: `${nameOf(o.instructor_id)} · ${fmtDs(w.starts_at)} ${fmtT(w.starts_at)} – ${fmtT(w.ends_at)}${o.area ? ' · ' + o.area : ''}${o.note ? ' · ' + o.note : ''}${w.partial ? ' (rest of the block is booked)' : ''}` }); });
+    });
+    if (opts.staff && !openOnly) vDrives.forEach(l => put(l.instructor_id, localDate(new Date(l.starts_at)), { t: hm2(l.starts_at), kind: 'drv',
+      label: tShort(l.starts_at, l.ends_at), what: shortName(l.student),
+      tip: `${staffName(l.instructor_id)} · ${fmtDs(l.starts_at)} ${fmtT(l.starts_at)} – ${fmtT(l.ends_at)} · ${sname(l.student)}${l.student?.city ? ' (' + l.student.city + ')' : ''}${l.observer ? ' · observer ' + sname(l.observer) : ''}` }));
+    Object.values(items).forEach(d => Object.values(d).forEach(a => a.sort((x, y) => x.t - y.t)));
+    const rowIds = (inScope ? [...inScope] : allInstr.map(([id]) => id)).filter(id => allInstr.some(([x]) => x === id) || items[id]);
+    rowIds.sort((a, b) => (a === me ? -1 : b === me ? 1 : 0) || nameOf(a).localeCompare(nameOf(b)));
+    const shown = rowIds.filter(id => items[id] || scope === 'mine' || scope === 'one'), hidden = rowIds.length - shown.length;
+    const chip = (x) => `<button type="button" class="avc ${x.kind}" ${x.slot ? `data-sl="${x.slot.id}" data-s="${x.slot.starts_at}" data-e="${x.slot.ends_at}"` : 'tabindex="-1"'} title="${esc(x.tip)}"><b>${x.label}</b> ${esc(x.what)}</button>`;
+    const cell = (id, ds, max = 3) => { const a = items[id]?.[ds] || []; const k = id + ds, open = expanded.has(k) || a.length <= max + 1;
+      return a.length ? (open ? a : a.slice(0, max)).map(chip).join('') + (open ? '' : `<button type="button" class="avmore" data-x="${k}">+${a.length - max} more</button>`) : '<span class="avnone">·</span>'; };
+    const nDrv = vDrives.length;
+    // controls
+    const seg = opts.staff && !opts.only ? `<div class="seg avscope">${[canMine && ['mine','Mine'], canMine && ['room','My classroom'], ['all','All']].filter(Boolean).map(([k, l]) => `<button type="button" class="${scope === k ? 'on' : ''}" data-sc="${k}">${l}</button>`).join('')}</div>` : '';
+    const pick = opts.only ? '' : `<select class="i avwho" id="avwho"><option value="">${opts.staff ? 'One instructor…' : 'All instructors'}</option>${allInstr.map(([id, n]) => `<option value="${id}" ${scope === 'one' && id === who ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+    const tog = opts.staff ? `<label class="avtog"><input type="checkbox" id="avopen" ${openOnly ? 'checked' : ''}> Open times only</label>` : '';
+    const head = `<div class="avhead"><button type="button" class="btn sm g" data-wk="-7" aria-label="Previous week">‹</button><b>Week of ${fmtDs(wk)}</b><button type="button" class="btn sm g" data-wk="7" aria-label="Next week">›</button>
+        ${wk !== mondayOf(today) ? '<button type="button" class="btn sm g" data-wk="0">This week</button>' : ''}<span class="sp"></span>${seg}${pick}${tog}</div>
+      <div class="avkey small muted"><span><i class="k book"></i>${opts.staff ? 'Open — tap to book' : 'Available — tap to request'}</span><span><i class="k ask"></i>Just ask — tap to ${opts.staff ? 'book after checking' : 'text the instructor'}</span>${opts.staff && !openOnly ? '<span><i class="k drv"></i>Drive booked</span>' : ''}
+        <span class="sp"></span><span><b>${nOpen}</b> open${nAsk ? ` · <b>${nAsk}</b> just ask` : ''}${opts.staff ? ` · <b>${nDrv}</b> drives booked` : ''}${scope === 'room' && room?.rooms.length ? ` · ${esc(room.rooms.join(', '))}` : ''}</span></div>`;
+    let body;
+    if (!shown.length) body = `<div class="empty">${scope === 'mine' ? 'Nothing on your calendar this week. Add your free times under Availability.' : opts.staff ? 'No availability or drives this week.' : 'No instructor has posted open times this week. Send a request instead.'}</div>`;
+    else if (phone()) {
+      if (!day || !days.includes(day)) day = days.includes(today) ? today : days[0];
+      const cnt = (ds) => shown.reduce((n, id) => n + (items[id]?.[ds] || []).filter(x => x.kind !== 'drv').length, 0);
+      body = `<div class="avdays">${days.map(ds => { const c = cnt(ds); return `<button type="button" class="${ds === day ? 'on' : ''} ${ds < today ? 'past' : ''}" data-day="${ds}"><span>${fmtDs(ds).split(',')[0]}</span><b>${Number(ds.slice(8))}</b><i>${c ? c + ' open' : ''}</i></button>`; }).join('')}</div>
+        <div class="avlist">${shown.filter(id => items[id]?.[day]).map(id => `<div class="avlrow"><div class="avln">${esc(nameOf(id))}</div><div class="avlc">${cell(id, day, 99)}</div></div>`).join('') || `<div class="empty">Nothing ${openOnly ? 'open ' : ''}on ${fmtDs(day)}.</div>`}</div>`;
+    } else {
+      body = `<div class="avgw"><div class="avgrid"><div class="avgc corner">${opts.staff ? 'Instructor' : ''}</div>${days.map(ds => `<div class="avgc dh ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''}">${fmtDs(ds).replace(/,.*/, '')} <b>${Number(ds.slice(8))}</b></div>`).join('')}
+        ${shown.map(id => `<div class="avgc nm ${id === me ? 'me' : ''}">${esc(nameOf(id))}${id === me ? ' <span class="muted">(you)</span>' : ''}</div>${days.map(ds => `<div class="avgc cl ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''}">${cell(id, ds)}</div>`).join('')}`).join('')}</div></div>`;
+    }
+    el.innerHTML = head + body + (hidden ? `<div class="small muted" style="margin-top:6px">${hidden} instructor${hidden === 1 ? ' has' : 's have'} nothing${openOnly ? ' open' : ''} this week (not shown).</div>` : '');
+    el.querySelectorAll('[data-wk]').forEach(b => b.onclick = () => { const n = Number(b.dataset.wk); wk = n === 0 ? mondayOf(today) : addDays(wk, n); day = null; expanded.clear(); draw(); });
+    el.querySelectorAll('[data-sc]').forEach(b => b.onclick = () => { scope = b.dataset.sc; lsSet(key('scope'), scope); draw(); });
+    const ws = el.querySelector('#avwho'); if (ws) ws.onchange = () => { if (ws.value) { who = ws.value; scope = 'one'; } else { scope = opts.staff ? lsGet(key('scope'), 'all') : 'all'; if (scope === 'one') scope = 'all'; } draw(); };
+    const tg = el.querySelector('#avopen'); if (tg) tg.onchange = () => { openOnly = tg.checked; lsSet(key('open'), openOnly ? '1' : '0'); draw(); };
+    el.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { expanded.add(b.dataset.x); draw(); });
+    el.querySelectorAll('[data-day]').forEach(b => b.onclick = () => { day = b.dataset.day; draw(); });
+    el.querySelectorAll('[data-sl]').forEach(b => b.onclick = () => { const o0 = slots.find(x => x.id === b.dataset.sl); if (!o0) return;
+      const o = { ...o0, starts_at: b.dataset.s, ends_at: b.dataset.e };
       if (o.mode === 'ask' && opts.onAsk) return opts.onAsk(o);
       if (opts.staff && opts.onBook) return opts.onBook(o);
       if (!opts.staff && opts.onRequest) return opts.onRequest(o); });
   };
+  let lastPhone = phone(); const onResize = () => { if (!el.isConnected) return window.removeEventListener('resize', onResize); if (phone() !== lastPhone) { lastPhone = phone(); draw(); } };
+  window.addEventListener('resize', onResize);
   await draw();
+}
+
+/* Book a drive starting from the student: only open times that fit, best matches first —
+   ① the student's class instructors ② instructors who drive near the student's town ③ everyone else. */
+async function findTimes(st, cls) {
+  const now = new Date(), from = now.toISOString(), to = new Date(+now + 21 * 864e5).toISOString();
+  let slots, drives, mine;
+  try {
+    [slots, drives, mine] = await Promise.all([
+      sb.from('open_slots').select('*').gte('ends_at', from).lt('starts_at', to).in('status', ['open','asked']).order('starts_at').then(must),
+      sb.from('lessons').select('instructor_id,starts_at,ends_at').eq('status', 'scheduled').gte('ends_at', from).lt('starts_at', to).then(must),
+      sb.from('lessons').select('starts_at').eq('status', 'scheduled').gte('starts_at', from).or(`student_id.eq.${st.id},observer_id.eq.${st.id}`).then(must) ]);
+  } catch (e) { return toast(friendly(e), true); }
+  const busyDays = new Set(mine.map(l => localDate(new Date(l.starts_at))));
+  const classIds = new Set([cls?.instructor_id, ...(cls?.instructor_ids || [])].filter(Boolean));
+  const roomIds = new Set();
+  if (cls?.location_id) { try { must(await sb.from('classes').select('instructor_id,instructor_ids').eq('location_id', cls.location_id).in('status', ['active','upcoming'])).forEach(c => [c.instructor_id, ...(c.instructor_ids || [])].filter(Boolean).forEach(i => roomIds.add(i))); } catch {} }
+  const town = (st.city || '').toLowerCase();
+  const near = (o) => !!town && ((o.area || '').toLowerCase().includes(town) || (S.staffMap[o.instructor_id]?.area || '').toLowerCase().includes(town));
+  const wins = slots.flatMap(o => freeParts(o, drives)).filter(w => new Date(w.ends_at) - Math.max(+now, +new Date(w.starts_at)) >= 3600e3)
+    .map(w => ({ ...w, starts_at: new Date(Math.max(+now + 15 * 60e3, +new Date(w.starts_at))).toISOString() }))
+    .filter(w => !busyDays.has(localDate(new Date(w.starts_at))) && S.staffMap[w.instructor_id]?.active !== false)
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at));
+  const groups = [
+    ['Their class instructor' + (classIds.size > 1 ? 's' : ''), wins.filter(w => classIds.has(w.instructor_id))],
+    [town ? `Near ${st.city} or same classroom` : 'Same classroom', wins.filter(w => !classIds.has(w.instructor_id) && (near(w) || roomIds.has(w.instructor_id)))],
+    ['Other instructors', wins.filter(w => !classIds.has(w.instructor_id) && !near(w) && !roomIds.has(w.instructor_id))] ];
+  const total = wins.length;
+  const row = (w) => `<div class="ftrow"><div class="ftw"><b>${fmtDs(w.starts_at)}</b> <span>${fmtT(w.starts_at)} – ${fmtT(w.ends_at)}</span></div>
+      <div class="fti">${esc(staffName(w.instructor_id))}${w.area ? `<span class="muted"> · ${esc(w.area)}</span>` : ''}${w.mode === 'ask' ? ' <span class="st amber">Just ask — check first</span>' : ''}${near(w) && classIds.has(w.instructor_id) ? ' <span class="st green">Near home</span>' : ''}</div>
+      <button type="button" class="btn sm p" data-bk="${w.id}|${w.starts_at}|${w.ends_at}">Book</button></div>`;
+  const body = `<div class="ftst"><b>${esc(sname(st))}</b>${st.city ? ` · ${townTag(st.city)}` : ''}${busyDays.size ? `<span class="small muted"> · already driving ${[...busyDays].sort().map(fmtDs).join(', ')} (one drive a day)</span>` : ''}</div>
+    ${total ? groups.filter(([, a]) => a.length).map(([t, a], gi) => `<div class="ftg"><div class="fth">${esc(t)} <span class="muted">· ${a.length}</span></div>
+      ${a.slice(0, 5).map(row).join('')}${a.length > 5 ? `<div class="ftmore" hidden>${a.slice(5).map(row).join('')}</div><button type="button" class="btn sm g" data-more>Show ${a.length - 5} more</button>` : ''}</div>`).join('')
+      : '<div class="empty">No open times in the next 3 weeks. Pick a time yourself below, or ask an instructor to add availability.</div>'}
+    <div class="ftfoot"><button type="button" class="btn" id="ftany">${ic('cal')}Pick another time</button></div>`;
+  modal({ title: 'Book a drive', wide: true, body,
+    onOpen: (f, closeModal) => {
+      f.querySelectorAll('[data-more]').forEach(b => b.onclick = () => { b.previousElementSibling.hidden = false; b.remove(); });
+      f.querySelectorAll('[data-bk]').forEach(b => b.onclick = () => { const [id, s, e] = b.dataset.bk.split('|'); const o = slots.find(x => x.id === id); closeModal();
+        lessonForm({ slot: { ...o, starts_at: s, ends_at: e }, studentId: st.id, instructorId: o.instructor_id }); });
+      f.querySelector('#ftany').onclick = () => { closeModal(); lessonForm({ studentId: st.id, instructorId: teacherView() ? S.profile.id : undefined }); };
+    } });
 }
 // student: "Just ask" opens a text to the instructor
 function askInstructor(o, s) {
@@ -1898,9 +2002,9 @@ PAGES.class = async (id, tab, sub, step) => {
             <td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td>
             <td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span>${obsN(x.id) ? `<div class="small muted">${obsN(x.id)} booked</div>` : ''}</td>
             <td class="small">${nx ? `${fmtDT(nx)}${bookedN(x.id) > 1 ? `<div class="muted">+${bookedN(x.id)-1} more</div>` : ''}` : doneHrs(x) ? '<span class="st green">Hours done ✓</span>' : '<span class="red">None booked</span>'}${fd ? `<div><span class="badge red">Forfeit $${fd} due</span></div>` : ''}</td>
-            <td class="c-act">${doneHrs(x) ? '' : `<button class="btn sm ${nx?'':'p'}" data-sch="${x.id}" ${fd?'title="The forfeit fee must be paid before the next drive"':''}>${ic('cal')}Schedule</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No students in this class yet.</td></tr>'}
+            <td class="c-act">${doneHrs(x) ? '' : `<button class="btn sm ${nx?'':'p'}" data-sch="${x.id}" ${fd?'title="The forfeit fee must be paid before the next drive"':''}>${ic('cal')}Book drive</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No students in this class yet.</td></tr>'}
         </tbody></table></div></div>` + (withCal ? `<div class="card mt"><div class="hd"><h3>Instructors' driving availability</h3><span class="small muted">Tap a time to book a drive</span></div><div class="bd" id="cdcal"></div></div>` : '');
-      el.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => lessonForm({ studentId: b.dataset.sch, instructorId: teacherView() ? S.profile.id : undefined }));
+      el.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => findTimes(students.find(x => x.id === b.dataset.sch), c));
       if (withCal) availCalendar(el.querySelector('#cdcal'), { staff:true, onBook: (o) => lessonForm({ slot:o, instructorId:o.instructor_id }), onAsk: (o) => lessonForm({ slot:o, instructorId:o.instructor_id }) });
     };
 
