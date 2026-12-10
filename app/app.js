@@ -466,7 +466,7 @@ function navItems() {
   // 5th field = dropdown group in the sidebar (Schedule holds drives, the school calendar and availability)
   const G = ['Schedule','cal'];
   const items = [['today','Today','home'],['schedule', teacherView() ? 'My Schedule' : 'Scheduled drives','car',G],['calendar','School calendar','cal',G],['slots','Availability','clock',G],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book']];
-  if (isMgr()) items.push(['payments','Payments','card'], ['fleet','Fleet','car']);   // teachers (instructor role) never see Payments or Fleet
+  if (isMgr()) items.push(['payments','Payments','card']);   // teachers (instructor role) never see Payments; Vehicles is a tab inside Settings
   const P = [isMgr() ? 'Payroll' : 'My pay', 'dollar'];
   items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar', P], ['staff', isMgr() ? 'Staff' : 'My license', 'badge', P]);
   if (isMgr()) items.push(['settings','Settings','gear']);   // Users & logins (log in as) is a tab inside Settings
@@ -510,7 +510,7 @@ async function route() {
   const [page, ...args] = (location.hash.slice(2).split('?')[0] || defPage()).split('/');
   if (page === 'requests' && isStaff()) { location.hash = '#/messages'; return; }
   if (page === 'records' && !args.length && isStaff()) { location.hash = '#/documents/records'; return; }
-  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions','study'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
+  const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions','study'] : []).concat(isMgr() ? ['users','fleet','texts','import','records'] : []);
   const fn = PAGES[allowed.includes(page) ? page : defPage()];
   refreshCounts();
   try { await Promise.all([isMgr() ? loadPay() : null, isStaff() ? loadDocWait() : null]); await fn(...args); } catch (e) { console.error(e); toast(friendly(e), true); }
@@ -2808,8 +2808,11 @@ PAGES.messages = async (kind, other) => {
 
 /* ---------- fleet ---------- */
 const CHECKS = [['dual_control','Dual control brake'],['passenger_mirror','Instructor mirror'],['student_driver_sign','Student driver sign'],['first_aid_kit','First-aid kit'],['inspection_current','Inspection current'],['insurance_current','Insurance current']];
-PAGES.fleet = async () => {
-  const pg = shell('Fleet', isMgr() ? `<button class="btn p" id="nv">${ic('plus')}<span class="hide-m">Add vehicle</span></button>` : '');
+PAGES.fleet = async () => { location.replace('#/settings/vehicles'); };   // old address
+async function vehiclesPage() {
+  const shellPg = shell('Settings', isMgr() ? `<button class="btn p" id="nv">${ic('plus')}<span class="hide-m">Add vehicle</span></button>` : '');
+  shellPg.innerHTML = settingsTabs('vehicles') + '<div id="vpg"></div>';
+  const pg = shellPg.querySelector('#vpg');
   S.vehicles = must(await sb.from('vehicles').select('*').order('plate'));
   const form = (v={}) => modal({ title: v.id?'Edit vehicle':'Add vehicle', body:`<div class="fr">${inp('plate','License plate', v.plate||'', 'text','required')}${inp('description','Vehicle', v.description||'', 'text','placeholder="2024 Ford Bronco — white"')}</div>
     ${sel('instructor_id','Assigned instructor', [['','— unassigned —']].concat(S.staff.filter(p=>p.active&&teaches(p)).map(p=>[p.id,p.full_name])), v.instructor_id||'')}
@@ -2998,9 +3001,10 @@ async function squareCard(el) {
   draw();
 }
 
-const settingsTabs = (on) => `<div class="tabs mb"><a class="${on==='general'?'on':''}" href="#/settings">School settings</a><a class="${on==='users'?'on':''}" href="#/settings/users">Users &amp; logins</a></div>`;
+const settingsTabs = (on) => `<div class="tabs mb"><a class="${on==='general'?'on':''}" href="#/settings">School settings</a><a class="${on==='users'?'on':''}" href="#/settings/users">Users &amp; logins</a><a class="${on==='vehicles'?'on':''}" href="#/settings/vehicles">Vehicles</a></div>`;
 PAGES.settings = async (sub) => {
   if (sub === 'users') return usersPage();
+  if (sub === 'vehicles') return vehiclesPage();
   const pg = shell('Settings'); setTimeout(() => wireDemo(pg), 0);
   const st = S.settings;
   pg.innerHTML = settingsTabs('general') + demoCard() + (S.profile.role === 'developer' ? '<div id="sqcard"></div>' : '') + `
