@@ -461,7 +461,7 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'PASSWORD_RECOVERY') { RECOVERY =
 /* ---------------- shell & routing ---------------- */
 function navItems() {
   const r = S.profile.role;
-  if (S.profile.role === 'parent') return [['billing','Payments','card']];   // parents only ever see payments
+  if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];   // parents: payments + read-only legal documents
   if (!isStaff()) return [['home','Home','home']].concat((S.myStudents||[]).some(x => x.kind === 'driver_ed') ? [['study','Study','book']] : []).concat([['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']]);   // students never see payments
   const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['calendar','School calendar','cal'],['curriculum','Curriculum','book'],['slots','Availability','clock']];
   items.push(['payments','Payments','card']);
@@ -1342,7 +1342,7 @@ PAGES.documents = async (tab = 'students', sub) => {
     const all = must(await sb.from('school_documents').select('*').order('sort').order('title'));
     const docs = all.filter(d => showArch ? d.archived_at : !d.archived_at); const nArch = all.filter(d => d.archived_at).length;
     const cats = [...new Set(all.map(d => d.category))];
-    dc.innerHTML = `<div class="note"><div><b>Generic documents for every classroom.</b> Students see these under <b>Documents</b> in their app, each with the description below. Parents don't — their app is payments only.${isMgr() ? ' Upload, edit the description, or change who can see each one.' : ''}</div></div>
+    dc.innerHTML = `<div class="note"><div><b>Generic documents for every classroom.</b> Students see these under <b>Documents</b> in their app, each with the description below. Parents only see the ones marked <b>Legal</b> (read-only), plus their own student's saved documents.${isMgr() ? ' Upload, edit the description, or change who can see each one.' : ''}</div></div>
       ${isMgr() ? `<div class="row mb"><span class="sp"></span><button class="btn p" id="up">${ic('plus')}Upload document</button></div>` : ''}
       ${docs.length ? schoolDocList(docs, true) : `<div class="card"><div class="empty">${showArch ? 'No archived documents.' : 'No school documents yet.'}</div></div>`}
       <div class="row small muted mt"><span>Kept for 5 years (NH Saf-C 3114.05). Archived ones are hidden, not deleted.</span><span class="sp"></span>${nArch||showArch?`<a href="#/documents/school${showArch?'':'?arch=1'}">${showArch?'Back to current documents':`Show archived (${nArch})`}</a>`:''}</div>`;
@@ -3310,8 +3310,8 @@ PAGES.study = async (classArg) => {
 };
 
 /* ---------- school documents: shared list for staff and portal ---------- */
-// Parents never see documents (their app is payments only). 'students'/'parents' are older values kept for display.
-const SDOC_AUD = [['all','Students & staff'],['staff','Staff only']];
+// Parents see only 'legal' documents (read-only) besides payments. 'students'/'parents' are older values kept for display.
+const SDOC_AUD = [['all','Students & staff'],['legal','Legal — students, parents & staff'],['staff','Staff only']];
 const SDOC_OLD = { students:'Students & staff', parents:'Staff only' };
 const sdocAud = (a) => SDOC_OLD[a] || (SDOC_AUD.find(x => x[0] === a) || SDOC_AUD[0])[1];
 function schoolDocList(docs, staff) {
@@ -3325,7 +3325,24 @@ function bindSchoolDocs(root, docs) {
   root.querySelectorAll('[data-sop]').forEach(b => b.onclick = async () => { const d = docs.find(x => x.id === b.dataset.sop);
     try { window.open(d.url ? d.url : await fileUrl('school-docs', d.file_path), '_blank'); } catch (e) { toast(friendly(e), true); } });
 }
+// Parent logins: read-only legal documents + their student's saved documents. Nothing else.
+async function parentDocuments() {
+  const pg = portalShell('Documents'); const s = S.curStudent;
+  const [legal, saved] = await Promise.all([
+    sb.from('school_documents').select('*').eq('audience', 'legal').is('archived_at', null).order('sort').order('title').then(must),
+    s ? sb.from('student_documents').select('id,label,file_path,mime,uploaded_at').eq('student_id', s.id).order('uploaded_at').then(must).catch(() => []) : [] ]);
+  let miss = []; if (s && s.kind === 'driver_ed') { try { miss = (must(await sb.rpc('my_missing_docs')).find(x => x.student_id === s.id) || {}).missing || []; } catch (e) {} }
+  pg.innerHTML = `<p class="muted mb">Legal documents and ${s ? esc(s.first_name) + "'s" : 'your student\'s'} saved paperwork. Tap <b>Open</b> to view, print or download.</p>
+    <div class="card mb"><div class="hd"><h3>${s ? esc(s.first_name) + "'s documents on file" : 'Documents on file'}</h3></div><div class="bd np">
+      ${miss.length ? `<div class="bd">${docBubble(miss, true)}</div>` : ''}
+      ${saved.length ? saved.map(d => `<button class="li-btn" data-sv="${esc(d.file_path)}">${ic('file')}<span>${esc(d.label || 'Document')}</span><span class="sp"></span><span class="small muted">${fmtDs(String(d.uploaded_at).slice(0,10))}</span></button>`).join('') : '<div class="empty">No documents on file yet. Your instructor saves them at the first class.</div>'}</div></div>
+    ${legal.length ? schoolDocList(legal, false) : ''}
+    <div class="small muted center">Questions? Call the office: <a href="tel:${tel(SP())}">${esc(SP())}</a></div>`;
+  bindSchoolDocs(pg, legal);
+  pg.querySelectorAll('[data-sv]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('student-docs', b.dataset.sv), '_blank'); } catch (e) { toast(friendly(e), true); } });
+}
 async function portalDocuments() {
+  if (S.profile.role === 'parent') return parentDocuments();
   const pg = portalShell('Documents'); const s = S.curStudent;
   const isStu = s && (S.rel||{})[s.id] === 'student';
   const [docs, handouts, staff] = await Promise.all([
