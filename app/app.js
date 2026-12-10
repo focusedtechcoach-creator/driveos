@@ -66,7 +66,7 @@ const ICON = {
   file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M9 13h6M9 17h4"/>',
   camera:'<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
   home:'<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
-  cal:'<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', cal:'<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/>',
   inbox:'<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   book:'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V21h16"/>',
   users:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -463,7 +463,7 @@ function navItems() {
   const r = S.profile.role;
   if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];
   if (!isStaff()) return [['home','Home','home']].concat((S.myStudents||[]).some(x => x.kind === 'driver_ed') ? [['study','Study','book']] : []).concat([['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']]);   // students never see payments
-  const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book'],['slots','Open spots','plus']];
+  const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['calendar','School calendar','cal'],['curriculum','Curriculum','book'],['slots','Availability','clock']];
   items.push(['payments','Payments','card']);
   if (isMgr()) items.push(['records','Records','archive']);
   items.push(['fleet','Fleet','car']);
@@ -678,7 +678,7 @@ async function lessonForm({ lesson, studentId, requestId, instructorId, slot } =
   const vOpts = [['','—']].concat(S.vehicles.filter(v=>v.active).map(v => [v.id, `${v.plate}${v.description?' · '+v.description:''}${v.dual_control?'':' (no dual control)'}`]));
   modal({ title: lesson ? 'Edit drive' : 'Schedule a drive', wide:true, submit: lesson ? 'Save changes' : 'Schedule drive',
     body: `<div id="ffw">${sid && S.forf?.[sid] ? `<div class="note warn"><div><b>Forfeit fee unpaid — ${money(S.forf[sid])}</b><div class="small">This drive can't be booked until it's paid${isAdmin()?' (Admin can override below)':''}.</div></div></div>` : ''}</div>
-      ${slot ? `<div class="note"><div><b>Student asked for your open spot</b><div class="small">${fmtDT(slot.starts_at)} – ${fmtT(slot.ends_at)}</div></div></div>` : ''}
+      ${slot ? `<div class="note"><div><b>${requestId ? 'Student asked for this time' : `${esc(staffName(slot.instructor_id))} is available${slot.mode === 'ask' ? ' (just ask)' : ''}`}</b><div class="small">${fmtDT(slot.starts_at)} – ${fmtT(slot.ends_at)}${requestId ? '' : ' · pick the student and the start time inside this window'}</div></div></div>` : ''}
       ${sel('student_id','Driver (behind the wheel)', stOpts, sid, 'required')}
       ${sel('observer_id','Observer in back seat (optional)', obOpts, L.observer_id||'')}
       <div class="fr3">${inp('date','Date', date, 'date','required')}${inp('time','Start time', time, 'time','required step="300"')}
@@ -718,7 +718,8 @@ async function lessonForm({ lesson, studentId, requestId, instructorId, slot } =
       if (lesson) must(await sb.from('lessons').update(row).eq('id', lesson.id));
       else { const r = must(await sb.from('lessons').insert(row).select().single());
         if (requestId) await sb.from('drive_requests').update({ status:'scheduled', handled_by: d.instructor_id, lesson_id: r.id }).eq('id', requestId);
-        if (slot) await sb.from('open_slots').update({ status:'booked' }).eq('id', slot.id); }
+        // availability blocks stay open for more drives unless this drive fills the whole block
+        if (slot && startsAt <= new Date(slot.starts_at).toISOString() && endsAt >= new Date(slot.ends_at).toISOString()) await sb.from('open_slots').update({ status:'booked' }).eq('id', slot.id); }
       toast(lesson ? 'Drive updated' : `Drive scheduled — booking text queued for ${st.kind==='private'?'the driver':'student & parent'}`); route();
     } });
 }
@@ -942,7 +943,7 @@ PAGES.schedule = async () => {
   const days = [...Array(7)].map((_,i) => addDays(monday,i));
   pg.innerHTML = `<div class="row mb">
       <button class="btn sm" id="pw">${ic('left')}</button><b>${fmtD(monday)} – ${fmtD(addDays(monday,6))}</b><button class="btn sm" id="nw">${ic('right')}</button><button class="btn sm" id="tw">This week</button>
-      <span class="sp"></span><a class="btn sm" href="#/slots">${ic('plus')}Open spots</a><select class="i" id="who" style="width:auto"><option value="">Everyone</option>${instrs.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${p.id===S.profile.id?'Just me':esc(p.full_name)}</option>`).join('')}</select></div>
+      <span class="sp"></span><a class="btn sm" href="#/slots">${ic('plus')}Availability</a><select class="i" id="who" style="width:auto"><option value="">Everyone</option>${instrs.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${p.id===S.profile.id?'Just me':esc(p.full_name)}</option>`).join('')}</select></div>
     <div class="card"><div class="bd np tw">${driveTable(lessons, sess, { days })}</div></div>
     <div class="row small muted mt"><span><i class="dot" style="background:var(--blue)"></i>Scheduled</span><span><i class="dot" style="background:var(--amber)"></i>Needs log</span><span><i class="dot" style="background:var(--green)"></i>Done</span><span><i class="dot" style="background:var(--red)"></i>Forfeit</span><span><i class="dot" style="background:#7c3aed"></i>Class</span></div>`;
   pg.querySelector('#pw').onclick = () => go(addDays(monday,-7), who);
@@ -996,23 +997,150 @@ async function requestsView(el) {
 
 
 /* ---------- "Just ask": instructor open spots ---------- */
+/* ---------- instructor availability (0029): instructors add blocks one date at a time — bookable or "just ask" ---------- */
+const AV_MODE = { book: ['Book me', 'Staff can book drives into it · students send a request'], ask: ['Just ask', 'Students text you first to ask for the time'] };
+const smsLink = (phone, body) => { const d = String(phone || '').replace(/\D/g, '').replace(/^1(?=\d{10}$)/, ''); return d.length === 10 ? `sms:+1${d}?&body=${encodeURIComponent(body)}` : ''; };
+const hm2 = (iso) => { const [h, m] = new Date(iso).toLocaleTimeString('en-GB', { hour:'2-digit', minute:'2-digit', timeZone:TZ }).split(':').map(Number); return h * 60 + m; };
+/* Week calendar of every instructor's availability (+ booked drives for staff).
+   opts: { staff: bool, onBook(slot), onRequest(slot), onAsk(slot), only: instructorId } */
+async function availCalendar(el, opts = {}) {
+  let wk = mondayOf(localDate()), who = opts.only || '';
+  const draw = async () => {
+    const from = toISO(wk, '00:00'), to = toISO(addDays(wk, 7), '00:00');
+    el.innerHTML = '<div class="small muted">Loading…</div>';
+    let slots = [], drives = [];
+    try {
+      if (opts.staff) {
+        [slots, drives] = await Promise.all([
+          sb.from('open_slots').select('*').gte('ends_at', from).lt('starts_at', to).neq('status', 'closed').order('starts_at').then(must),
+          sb.from('lessons').select('id,instructor_id,starts_at,ends_at,status,student:students!lessons_student_id_fkey(first_name,last_name)').eq('status', 'scheduled').gte('starts_at', from).lt('starts_at', to).then(must) ]);
+      } else {
+        slots = (must(await sb.rpc('portal_open_slots'))).filter(o => o.starts_at >= from && o.starts_at < to);
+      }
+    } catch (e) { el.innerHTML = `<div class="small red">${esc(friendly(e))}</div>`; return; }
+    const instrs = (opts.staff ? S.staff.filter(p => p.active && teaches(p)).map(p => [p.id, p.full_name]) : [...new Map(slots.map(o => [o.instructor_id, o.instructor]))]);
+    if (who) { slots = slots.filter(o => o.instructor_id === who); drives = drives.filter(l => l.instructor_id === who); }
+    const nameOf = (o) => o.instructor || staffName(o.instructor_id);
+    const days = [...Array(7)].map((_, i) => addDays(wk, i)), today = localDate();
+    const cards = (ds) => {
+      const items = [];
+      slots.filter(o => localDate(new Date(o.starts_at)) === ds).forEach(o => {
+        // staff: show the free part of a bookable block after booked drives are taken out
+        const taken = drives.filter(l => l.instructor_id === o.instructor_id && l.starts_at < o.ends_at && o.starts_at < l.ends_at);
+        items.push({ t: hm2(o.starts_at), html: `<button type="button" class="avb ${o.mode === 'ask' ? 'ask' : 'book'} ${o.status === 'booked' ? 'full' : ''}" data-sl="${o.id}">
+          <span class="tm">${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}</span><b>${esc(nameOf(o))}</b>
+          <span class="tg">${o.mode === 'ask' ? '💬 Just ask' : o.status === 'booked' ? 'Booked' : opts.staff ? '✓ Bookable' : 'Available'}${o.asked && !opts.staff ? ' · you asked' : ''}</span>
+          ${o.area ? `<span class="sub">${esc(o.area)}</span>` : ''}${o.note ? `<span class="sub">${esc(o.note)}</span>` : ''}
+          ${taken.length ? `<span class="sub">Booked: ${taken.map(l => `${fmtT(l.starts_at)}${l.student ? ' ' + esc(l.student.first_name) : ''}`).join(', ')}</span>` : ''}</button>` });
+      });
+      if (opts.staff) drives.filter(l => localDate(new Date(l.starts_at)) === ds && !slots.some(o => o.instructor_id === l.instructor_id && o.starts_at <= l.starts_at && l.ends_at <= o.ends_at))
+        .forEach(l => items.push({ t: hm2(l.starts_at), html: `<div class="avb drv"><span class="tm">${fmtT(l.starts_at)} – ${fmtT(l.ends_at)}</span><b>${esc(staffName(l.instructor_id))}</b><span class="tg">Drive${l.student ? ' · ' + esc(sname(l.student)) : ''}</span></div>` }));
+      return items.sort((a, b) => a.t - b.t).map(x => x.html).join('') || '<div class="avnone">—</div>';
+    };
+    el.innerHTML = `<div class="avhead"><button type="button" class="btn sm g" data-wk="-7">‹</button><b>Week of ${fmtDs(wk)}</b><button type="button" class="btn sm g" data-wk="7">›</button>
+        ${wk !== mondayOf(today) ? '<button type="button" class="btn sm g" data-wk="0">This week</button>' : ''}<span class="sp"></span>
+        ${opts.only ? '' : `<select class="i" id="avwho" style="width:auto"><option value="">All instructors</option>${instrs.map(([id, n]) => `<option value="${id}" ${id === who ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`}</div>
+      <div class="avkey small muted"><span><i class="k book"></i>${opts.staff ? 'Bookable — tap to book a drive' : 'Available — tap to request'}</span><span><i class="k ask"></i>Just ask — tap to text the instructor</span>${opts.staff ? '<span><i class="k drv"></i>Drive booked</span>' : ''}</div>
+      <div class="avweek">${days.map(ds => `<div class="avday ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''}"><div class="avdh">${fmtDs(ds)}</div>${cards(ds)}</div>`).join('')}</div>`;
+    el.querySelectorAll('[data-wk]').forEach(b => b.onclick = () => { const n = Number(b.dataset.wk); wk = n === 0 ? mondayOf(today) : addDays(wk, n); draw(); });
+    const ws = el.querySelector('#avwho'); if (ws) ws.onchange = () => { who = ws.value; draw(); };
+    el.querySelectorAll('[data-sl]').forEach(b => b.onclick = () => { const o = slots.find(x => x.id === b.dataset.sl); if (!o) return;
+      if (o.mode === 'ask' && opts.onAsk) return opts.onAsk(o);
+      if (opts.staff && opts.onBook) return opts.onBook(o);
+      if (!opts.staff && opts.onRequest) return opts.onRequest(o); });
+  };
+  await draw();
+}
+// student: "Just ask" opens a text to the instructor
+function askInstructor(o, s) {
+  const first = String(o.instructor || '').split(' ')[0];
+  const body = `Hi ${first}, this is ${S.profile.full_name}${s ? ` (${sname(s)})` : ''} from ${SN()}. Are you able to take me for a drive ${fmtDs(o.starts_at)} between ${fmtT(o.starts_at)} and ${fmtT(o.ends_at)}?`;
+  const link = smsLink(o.phone, body);
+  if (!link) return toast(`${o.instructor} has no cell number on file — send a request instead.`, true);
+  location.href = link;
+}
+
 PAGES.slots = async () => {
-  const pg = shell('Open spots', `<button class="btn p" id="ns">${ic('plus')}<span class="hide-m">Add open spot</span></button>`);
+  const mgr = isMgr();
+  const pg = shell(mgr ? 'Instructor availability' : 'My availability', `<button class="btn p" id="ns">${ic('plus')}<span class="hide-m">Add availability</span></button>`);
   let q = sb.from('open_slots').select('*').gte('ends_at', new Date().toISOString()).order('starts_at');
-  if (!isMgr()) q = q.eq('instructor_id', S.profile.id);
+  if (!mgr) q = q.eq('instructor_id', S.profile.id);
   const [slots, asks] = await Promise.all([ q.then(must), sb.from('drive_requests').select('slot_id, students(first_name,last_name)').not('slot_id','is',null).eq('status','open').then(must) ]);
   const askers = (id) => asks.filter(a => a.slot_id === id).map(a => sname(a.students));
   const stLbl = { open:['blue','Open'], asked:['amber','Student asked'], booked:['green','Booked'], closed:['','Closed'] };
-  pg.innerHTML = `<div class="note"><div><b>Just ask</b><div class="small">Got a gap in your day? Post it here. Students see it in their app and can ask for it — you get the request in your Inbox and book it with one tap.</div></div></div>
-    <div class="card"><div class="bd np tw">${slots.length ? `<table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th>${isMgr()?'<th>Instructor</th>':''}<th>Area / note</th><th>Status</th><th></th></tr></thead><tbody>${slots.map(o => `<tr><td class="c-time"><b>${fmtDs(o.starts_at)}</b></td><td>${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}<div class="sub">${hrs(durMin(o.starts_at,o.ends_at))}</div></td>${isMgr()?`<td>${esc(staffName(o.instructor_id))}</td>`:''}<td>${esc(o.area||'')}${o.note?`<div class="sub">${esc(o.note)}</div>`:''}</td><td><span class="st ${stLbl[o.status][0]}">${stLbl[o.status][1]}</span>${askers(o.id).length?`<div class="sub">${esc(askers(o.id).join(', '))}</div>`:''}</td><td class="c-act">${askers(o.id).length?'<a class="btn sm p" href="#/messages">See request</a>':''}${o.status!=='booked'?`<button class="btn sm" data-del="${o.id}">Remove</button>`:''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No open spots posted. Tap “Add open spot” when you have free time.</div>'}</div></div>`;
+  pg.innerHTML = `<div class="note"><div><b>When can you drive?</b><div class="small">Add each date and time you're free to drive. <b>Book me</b>: teachers and the office can book drives into it, and students can send a request. <b>Just ask</b>: students see it and tap to text you first. Students see everyone's availability in their app.</div></div></div>
+    <div class="card mb"><div class="hd"><h3>${mgr ? 'Everyone’s availability' : 'Your availability'}</h3></div><div class="bd np tw">${slots.length ? `<table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th>${mgr?'<th>Instructor</th>':''}<th>Type</th><th>Area / note</th><th>Status</th><th></th></tr></thead><tbody>${slots.map(o => `<tr><td class="c-time"><b>${fmtDs(o.starts_at)}</b></td><td>${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}<div class="sub">${hrs(durMin(o.starts_at,o.ends_at))}</div></td>${mgr?`<td>${esc(staffName(o.instructor_id))}</td>`:''}<td><span class="st ${o.mode==='ask'?'amber':'green'}">${AV_MODE[o.mode||'book'][0]}</span></td><td>${esc(o.area||'')}${o.note?`<div class="sub">${esc(o.note)}</div>`:''}</td><td><span class="st ${stLbl[o.status][0]}">${stLbl[o.status][1]}</span>${askers(o.id).length?`<div class="sub">${esc(askers(o.id).join(', '))}</div>`:''}</td><td class="c-act">${askers(o.id).length?'<a class="btn sm p" href="#/messages">See request</a>':''}${o.status!=='booked'?`<button class="btn sm" data-mode="${o.id}">${o.mode==='ask'?'Make bookable':'Make “just ask”'}</button><button class="btn sm" data-del="${o.id}">Remove</button>`:''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No availability added yet. Tap “Add availability” for each date you can drive.</div>'}</div></div>
+    <div class="card"><div class="hd"><h3>Week view</h3></div><div class="bd" id="avcal"></div></div>`;
   pg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { try { must(await sb.from('open_slots').delete().eq('id', b.dataset.del)); toast('Removed'); route(); } catch(e) { toast(friendly(e), true); } });
+  pg.querySelectorAll('[data-mode]').forEach(b => b.onclick = async () => { const o = slots.find(x => x.id === b.dataset.mode); try { must(await sb.from('open_slots').update({ mode: o.mode === 'ask' ? 'book' : 'ask' }).eq('id', o.id)); toast('Changed'); route(); } catch(e) { toast(friendly(e), true); } });
+  availCalendar(pg.querySelector('#avcal'), { staff:true, only: mgr ? '' : S.profile.id, onBook: (o) => lessonForm({ slot:o, instructorId:o.instructor_id }), onAsk: (o) => lessonForm({ slot:o, instructorId:o.instructor_id }) });
   document.getElementById('ns').onclick = () => { const me = S.staffMap[S.profile.id] || {};
-    modal({ title:'Add an open spot', body:`${isMgr()?sel('instructor_id','Instructor', S.staff.filter(p=>p.active&&teaches(p)).map(p=>[p.id,p.full_name]), teacherView()?S.profile.id:''):''}
-      <div class="fr3">${inp('date','Date', addDays(localDate(),1), 'date','required')}${inp('start','From', '15:00', 'time','required step="900"')}${inp('end','Until', '17:00', 'time','required step="900"')}</div>
-      ${inp('area','Area (where you\'ll be)', me.area||'', 'text','placeholder="Exeter / Hampton"')}${inp('note','Note for students (optional)', '', 'text','placeholder="Can pick up from school"')}`,
-      submit:'Post open spot', onSubmit: async (d) => { const a = toISO(d.date, d.start), b = toISO(d.date, d.end); if (b <= a) throw new Error('End time must be after start.');
-        must(await sb.from('open_slots').insert({ instructor_id: d.instructor_id || S.profile.id, starts_at:a, ends_at:b, area:d.area||null, note:d.note||null })); toast('Posted — students can ask for it now'); route(); } }); };
+    modal({ title:'Add availability', body:`${mgr?sel('instructor_id','Instructor', S.staff.filter(p=>p.active&&teaches(p)).map(p=>[p.id,p.full_name]), teacherView()?S.profile.id:''):''}
+      <div class="fr3">${inp('date','Date', addDays(localDate(),1), 'date','required')}${inp('start','From', '15:00', 'time','required step="900"')}${inp('end','Until', '18:00', 'time','required step="900"')}</div>
+      <div class="b small mb">How should students get this time?</div>
+      <div class="seg mb" id="avm"><a class="on" data-m="book">${AV_MODE.book[0]}</a><a data-m="ask">${AV_MODE.ask[0]}</a></div><input type="hidden" name="mode" value="book"><div class="small muted mb" id="avmh">${AV_MODE.book[1]}</div>
+      ${inp('area','Area (where you\'ll be)', me.area||'', 'text','placeholder="Exeter / Hampton"')}${inp('note','Note for students (optional)', '', 'text','placeholder="Can pick up from school"')}
+      ${chk('again','Add another date after saving', false)}`,
+      onOpen: (f) => f.querySelectorAll('#avm a').forEach(a => a.onclick = () => { f.querySelectorAll('#avm a').forEach(x => x.classList.toggle('on', x === a)); f.querySelector('[name=mode]').value = a.dataset.m; f.querySelector('#avmh').textContent = AV_MODE[a.dataset.m][1]; }),
+      submit:'Save', onSubmit: async (d) => { const a = toISO(d.date, d.start), b = toISO(d.date, d.end); if (b <= a) throw new Error('End time must be after start.');
+        if (d.date < localDate()) throw new Error('Pick today or a future date.');
+        must(await sb.from('open_slots').insert({ instructor_id: d.instructor_id || S.profile.id, starts_at:a, ends_at:b, area:d.area||null, note:d.note||null, mode: d.mode === 'ask' ? 'ask' : 'book' }));
+        toast(`Added ${fmtDs(d.date)} ${fmtT(a)}–${fmtT(b)}`); if (d.again) { route(); setTimeout(() => document.getElementById('ns')?.click(), 300); } else route(); } }); };
 };
+
+/* ---------- school calendar (0029): every class night, color-coded by location; staff add make-up students ---------- */
+const locColor = (lid) => (S.locations.find(l => l.id === lid)?.color) || '#64748b';
+PAGES.calendar = async (ym) => {
+  const pg = shell('School calendar');
+  const today = localDate(); const month = /^\d{4}-\d{2}$/.test(ym || '') ? ym : today.slice(0, 7);
+  const [y, mo] = month.split('-').map(Number); const first = `${month}-01`, next = mo === 12 ? `${y + 1}-01-01` : `${y}-${String(mo + 1).padStart(2, '0')}-01`;
+  const [sess, mk] = await Promise.all([
+    sb.from('class_sessions').select('id,class_id,date,start_time,end_time,class_no,taught_by,classes(id,code,location_id,instructor_id,instructor_ids,curriculum_version_id,status)').gte('date', first).lt('date', next).order('date').order('start_time').then(must),
+    sb.from('makeup_bookings').select('id,session_id,student_id,status,note,students(id,first_name,last_name,class_id,classes(code))').eq('status','booked').then(must) ]);
+  sess.forEach(x => { if (x.classes) CLASS_VER[x.classes.id] = x.classes.curriculum_version_id; });
+  await loadOutline();
+  const mkOf = (sid) => mk.filter(m => m.session_id === sid);
+  const locs = S.locations.filter(l => l.active || sess.some(x => x.classes?.location_id === l.id));
+  const label = new Date(y, mo - 1, 15).toLocaleDateString('en-US', { month:'long', year:'numeric' });
+  const shift = (n) => { const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  const block = (x, big) => { const c = x.classes || {}; const lc = locColor(c.location_id), loc = S.locations.find(l => l.id === c.location_id)?.name || ''; const n = mkOf(x.id).length;
+    return `<button type="button" class="sblk ${big ? 'big' : ''}" data-s="${x.id}" style="--lc:${lc}"><span class="tm">${fmtTime(x.start_time)}–${fmtTime(x.end_time)}</span><b>${esc(loc)}</b>
+      <span>${esc(c.code || '')} · Class ${x.class_no || '?'}${big ? ` · ${esc(classChapters(x.class_no, c.id))}` : ''}</span><span class="sub">${esc(staffName(sessTeacher(x)))}${n ? ` · +${n} make-up` : ''}</span></button>`; };
+  const firstDow = (new Date(y, mo - 1, 1).getDay() + 6) % 7, nd = new Date(y, mo, 0).getDate();
+  const cells = []; for (let i = 0; i < firstDow; i++) cells.push('<div class="scd pad"></div>');
+  for (let d = 1; d <= nd; d++) { const ds = `${month}-${String(d).padStart(2, '0')}`;
+    cells.push(`<div class="scd ${ds === today ? 'today' : ''} ${ds < today ? 'past' : ''}"><span class="dn">${d}</span>${sess.filter(x => x.date === ds).map(x => block(x)).join('')}</div>`); }
+  const days = [...new Set(sess.map(x => x.date))];
+  pg.innerHTML = `<div class="row mb"><a class="btn sm g" href="#/calendar/${shift(-1)}">‹</a><b style="font-size:1.1em">${label}</b><a class="btn sm g" href="#/calendar/${shift(1)}">›</a>${month !== today.slice(0,7) ? `<a class="btn sm g" href="#/calendar">Today</a>` : ''}<span class="sp"></span><span class="small muted">Tap a class to see it or add a make-up student</span></div>
+    <div class="legend mb">${locs.map(l => `<span><i style="background:${esc(l.color || '#64748b')}"></i>${esc(l.name)}</span>`).join('')}</div>
+    <div class="card scal-wrap"><div class="scal"><div class="scw">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(d => `<span>${d}</span>`).join('')}</div><div class="scg">${cells.join('')}</div></div></div>
+    <div class="slist">${days.length ? days.map(ds => `<div class="sday ${ds === today ? 'today' : ''}"><div class="avdh">${fmtD(ds)}</div>${sess.filter(x => x.date === ds).map(x => block(x, true)).join('')}</div>`).join('') : '<div class="empty">No classes this month.</div>'}</div>`;
+  pg.querySelectorAll('[data-s]').forEach(b => b.onclick = () => sessionModal(sess.find(x => x.id === b.dataset.s), mkOf(b.dataset.s)));
+};
+function sessionModal(x, mks) {
+  const c = x.classes || {}, loc = S.locations.find(l => l.id === c.location_id)?.name || '';
+  const future = x.date >= localDate();
+  modal({ title: `${loc} · ${c.code}`, submit: 'Close', wide: true,
+    body: `<div class="tonight"><div class="cno big" style="background:${esc(locColor(c.location_id))}">${x.class_no || '?'}</div><div><div class="b" style="font-size:1.15em">${esc(classChapters(x.class_no, c.id) || 'No chapters set')}</div>
+        <div class="small muted">${fmtD(x.date)} · ${fmtTime(x.start_time)}–${fmtTime(x.end_time)} · taught by ${esc(staffName(sessTeacher(x)))}</div></div></div>
+      <div class="row mt"><a class="btn sm" href="#/class/${c.id}/attendance/${x.id}" data-go>Open attendance</a><a class="btn sm g" href="#/class/${c.id}/sessions" data-go>Class syllabus</a></div>
+      <h3 class="mt">Make-up students</h3>
+      <div id="mkl">${mks.length ? mks.map(m => `<div class="row mkrow"><span class="grow"><b>${esc(sname(m.students))}</b> <span class="small muted">from ${esc(m.students?.classes?.code || '')}</span>${m.note ? `<div class="small muted">${esc(m.note)}</div>` : ''}</span>${future ? `<button type="button" class="btn sm" data-cx="${m.id}">Remove</button>` : ''}</div>`).join('') : '<div class="small muted">None booked.</div>'}</div>
+      ${future ? `<div class="b small mt">Add a make-up student</div><input class="i" id="mq" placeholder="Type a student's name…"><div id="mr" class="mt"></div>
+        <div class="small muted">They'll be on this night's roster with a Make-up badge, take the same quiz (graded into their own record), see it on their schedule, and get a reminder text.</div>` : '<div class="small muted mt">This night has passed — record make-ups on its Attendance screen.</div>'}`,
+    onOpen: (f, close) => {
+      f.querySelectorAll("[data-go]").forEach(a => a.addEventListener('click', close));
+      f.querySelectorAll('[data-cx]').forEach(b => b.onclick = async () => { try { must(await sb.rpc('cancel_makeup', { p_id: b.dataset.cx })); toast('Removed'); close(); route(); } catch (e) { toast(friendly(e), true); } });
+      const q = f.querySelector('#mq'); if (!q) return;
+      q.oninput = async () => { const t = q.value.trim().replace(/[%,()]/g, ''); if (t.length < 2) { f.querySelector('#mr').innerHTML = ''; return; }
+        const r = must(await sb.from('students').select('id,first_name,last_name,city,class_id,status,classes(code,curriculum_version_id)').or(`first_name.ilike.%${t}%,last_name.ilike.%${t}%`).neq('class_id', c.id).eq('kind','driver_ed').limit(8));
+        f.querySelector('#mr').innerHTML = r.map(s => `<button type="button" class="btn sm mb" data-add="${s.id}">${esc(sname(s))} · ${esc(s.classes?.code || 'no class')}</button> `).join('') || '<div class="small muted">No match.</div>';
+        f.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => { const s = r.find(z => z.id === b.dataset.add);
+          if (s.classes) CLASS_VER[s.class_id] = s.classes.curriculum_version_id;
+          if (verOf(s.class_id) !== verOf(c.id) && !confirm(`${sname(s)} follows a different curriculum (${verName(verOf(s.class_id))}). Book the make-up anyway?`)) return;
+          try { must(await sb.rpc('book_makeup', { p_session: x.id, p_student: s.id })); toast(`${sname(s)} booked for ${fmtDs(x.date)} — reminder text queued`); close(); route(); } catch (e) { toast(friendly(e), true); } }); };
+    }, onSubmit: () => {} });
+}
 
 /* ---------- text messages (outbox) ---------- */
 PAGES.texts = async () => {
@@ -1669,7 +1797,7 @@ PAGES.class = async (id, tab, sub, step) => {
     progressMap() ]);
   const today0 = localDate(), todaySess = sessions.find(x => x.date === today0);
   if (!tabAsked && canTeach && c.onboarded_at && todaySess) tab = 'teach';
-  const tabs = [['dayone','Day one'],['teach','Teach'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Schedule'],['overview','State forms']];
+  const tabs = [['dayone','Day one'],['teach','Teach'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Syllabus'],['drives','Drives'],['overview','State forms']];
   const totalSessMin = sessions.reduce((a,s)=>a+sessMin(s),0);
   pg.innerHTML = `<div class="row mb small"><span class="badge blue">${esc(c.status)}</span><span>${esc(c.locations?.name||'')}</span>·<span>${esc([c.instructor_id].concat((c.instructor_ids||[]).filter(x=>x!==c.instructor_id)).map(staffName).join(', '))}</span>·<span>${fmtD(c.start_date)} – ${fmtD(c.end_date)}</span>·<span>${students.length}/${c.capacity} students</span>·<span>${hrs(totalSessMin)} scheduled</span></div>
     <div class="tabs">${tabs.map(([k,l]) => `<a href="#/class/${id}/${k}" class="${tab===k?'on':''}">${l}</a>`).join('')}</div><div id="ct"></div>`;
@@ -1746,11 +1874,41 @@ PAGES.class = async (id, tab, sub, step) => {
   }
 
 
+  // Drives for this class: who still needs hours + (Drives tab) every instructor's availability to book into.
+  const classDrives = async (el, head, base, withCal) => {
+      const ids = students.map(x => x.id); const nowIso = new Date().toISOString();
+      const [asDriver, asObs] = ids.length ? await Promise.all([
+        sb.from('lessons').select('student_id,starts_at').eq('status','scheduled').gte('starts_at', nowIso).in('student_id', ids).order('starts_at').then(must),
+        sb.from('lessons').select('observer_id,starts_at').eq('status','scheduled').gte('starts_at', nowIso).in('observer_id', ids).order('starts_at').then(must) ]) : [[], []];
+      await loadForf();
+      const nextOf = (sid) => asDriver.find(l => l.student_id === sid)?.starts_at || null;
+      const bookedN = (sid) => asDriver.filter(l => l.student_id === sid).length;
+      const obsN = (sid) => asObs.filter(l => l.observer_id === sid).length;
+      const doneHrs = (x) => { const p = prog[x.id] || {}; return (p.btw_min||0) >= 600 && (p.obs_min||0) >= 360; };
+      const sort = ['need','town','name'].includes(new URLSearchParams(location.hash.split('?')[1]||'').get('sort')) ? new URLSearchParams(location.hash.split('?')[1]).get('sort') : 'need';
+      const list = students.filter(x => x.status !== 'withdrawn').slice().sort((a,b) => sort === 'town' ? (a.city||'~').localeCompare(b.city||'~') || a.last_name.localeCompare(b.last_name)
+        : sort === 'name' ? a.last_name.localeCompare(b.last_name) : (doneHrs(a) - doneHrs(b)) || ((prog[a.id]?.btw_min||0) - (prog[b.id]?.btw_min||0)) || a.last_name.localeCompare(b.last_name));
+      const need = list.filter(x => !doneHrs(x)), none = need.filter(x => !nextOf(x.id));
+      el.innerHTML = head + `<div class="alert ${none.length ? '' : 'blue'} small mb"><div><b>${need.length} of ${list.length}</b> still need hours · <b class="${none.length?'red':''}">${none.length}</b> ${none.length===1?'has':'have'} no drive booked${none.length ? ' — schedule them first' : ''} · <b>${asDriver.length}</b> drives booked</div></div>
+        <div class="card"><div class="hd"><h3>Schedule drives for this class</h3><span class="sp"></span><div class="seg">${[['need','Needs hours'],['town','By town'],['name','A–Z']].map(([k,l]) => `<a class="${sort===k?'on':''}" href="${base}?sort=${k}">${l}</a>`).join('')}</div></div>
+        <div class="bd np tw"><table class="t stack"><thead><tr><th>Student</th><th>Town · school</th><th>Behind the wheel (10h)</th><th>Observation (6h)</th><th>Next drive</th><th></th></tr></thead><tbody>
+        ${list.map(x => { const p = prog[x.id] || {}; const nx = nextOf(x.id); const fd = (S.forf||{})[x.id];
+          return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a> ${sixTag(x)}${x.payer==='student'?' <span class="badge">Adult</span>':''}${x.night_consent?' <span class="badge" title="Parent OK\'d drives until 10 p.m.">Night OK</span>':''}</td>
+            <td>${townTag(x.city) || '<span class="muted small">No town</span>'}<div class="small muted">${esc(x.high_school||'')}</div></td>
+            <td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td>
+            <td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span>${obsN(x.id) ? `<div class="small muted">${obsN(x.id)} booked</div>` : ''}</td>
+            <td class="small">${nx ? `${fmtDT(nx)}${bookedN(x.id) > 1 ? `<div class="muted">+${bookedN(x.id)-1} more</div>` : ''}` : doneHrs(x) ? '<span class="st green">Hours done ✓</span>' : '<span class="red">None booked</span>'}${fd ? `<div><span class="badge red">Forfeit $${fd} due</span></div>` : ''}</td>
+            <td class="c-act">${doneHrs(x) ? '' : `<button class="btn sm ${nx?'':'p'}" data-sch="${x.id}" ${fd?'title="The forfeit fee must be paid before the next drive"':''}>${ic('cal')}Schedule</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No students in this class yet.</td></tr>'}
+        </tbody></table></div></div>` + (withCal ? `<div class="card mt"><div class="hd"><h3>Instructors' driving availability</h3><span class="small muted">Tap a time to book a drive</span></div><div class="bd" id="cdcal"></div></div>` : '');
+      el.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => lessonForm({ studentId: b.dataset.sch, instructorId: teacherView() ? S.profile.id : undefined }));
+      if (withCal) availCalendar(el.querySelector('#cdcal'), { staff:true, onBook: (o) => lessonForm({ slot:o, instructorId:o.instructor_id }), onAsk: (o) => lessonForm({ slot:o, instructorId:o.instructor_id }) });
+    };
+
   // ---------- Teach: the guided class night — ① attendance ② lesson ③ quiz ④ drives ----------
   let teachHead = '', teachStep = null, teachSess = null;
   if (tab === 'teach') {
     teachSess = sessions.find(x => x.id === sub) || todaySess || sessions.find(x => x.date >= today0) || sessions[sessions.length - 1];
-    if (!teachSess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Schedule tab → Generate classes).</div>'; return; }
+    if (!teachSess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Syllabus tab → Generate classes).</div>'; return; }
     sub = teachSess.id;
     const tseqs = outlineFor(id).filter(o => o.class_no === teachSess.class_no), testSeqs = tseqs.filter(o => o.has_test).map(o => o.seq);
     const [tm, titems] = await Promise.all([
@@ -1787,6 +1945,24 @@ PAGES.class = async (id, tab, sub, step) => {
       let items = titems;
       const missing = tseqs.filter(o => testSeqs.includes(o.seq) && !items.some(i => i.outline_seq === o.seq));
       if (missing.length && canTeach) { try { items = items.concat(must(await sb.from('grade_items').insert(missing.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }))).select())).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); } }
+      // make-up students tonight (booked on the School calendar or added on Attendance): graded into their own class's gradebook
+      const vb = must(await sb.from('makeup_bookings').select('student_id, students(id,first_name,last_name,class_id,classes(curriculum_version_id))').eq('session_id', teachSess.id).eq('status','booked'));
+      const vm = must(await sb.from('chapter_marks').select('student_id,status, students(id,first_name,last_name,class_id,classes(curriculum_version_id))').eq('session_id', teachSess.id));
+      const vis = new Map(); vb.concat(vm).forEach(r => { const v = r.students; if (v && v.class_id !== id && !vis.has(v.id)) { if (v.classes) CLASS_VER[v.class_id] = v.classes.curriculum_version_id; vis.set(v.id, v); } });
+      const vAbsent = new Set(vm.filter(r => r.status === 'absent').map(r => r.student_id));
+      const visitors = [...vis.values()], vItems = {};
+      if (visitors.length && items.length) {
+        const gi = must(await sb.from('grade_items').select('*').in('class_id', [...new Set(visitors.map(v => v.class_id))]));
+        for (const v of visitors) {
+          const theirs = unitsForStudentClass(v, teachSess.class_no).filter(o => o.has_test);
+          for (let k = 0; k < items.length; k++) { const it = items[k]; const o = theirs.find(u => u.seq === it.outline_seq) || theirs[k]; if (!o) continue;
+            let mine = gi.find(g => g.class_id === v.class_id && g.outline_seq === o.seq);
+            if (!mine && canTeach) { try { mine = must(await sb.from('grade_items').insert({ class_id:v.class_id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }).select().single()); gi.push(mine); } catch (e) { toast(friendly(e), true); } }
+            if (mine) vItems[v.id + ':' + it.id] = mine; } }
+        const vIds = [...new Set(Object.values(vItems).map(x => x.id))];
+        if (vIds.length) qg.push(...must(await sb.from('grades').select('item_id,student_id,wrong').in('item_id', vIds).in('student_id', visitors.map(v => v.id))));
+      }
+      const allItems = items.concat(Object.values(vItems));
       const G = {}; qg.forEach(g => G[g.item_id+':'+g.student_id] = g); const P = passPct();
       const st = (x) => tm.find(m => m.student_id === x.id)?.status;
       ct.innerHTML = teachHead + sessCard + (!testSeqs.length ? `<div class="card"><div class="bd">There's no quiz for Class ${teachSess.class_no}. <a href="#/class/${id}/teach/${teachSess.id}/drives">Go to scheduling drives →</a></div></div>` :
@@ -1796,11 +1972,15 @@ PAGES.class = async (id, tab, sub, step) => {
           return `<tr><td class="b">${esc(sname(x))} ${sixTag(x)}${a ? ' <span class="badge red">Absent</span>' : ''}</td>${items.map(it => { const g = G[it.id+':'+x.id]; const w = g?.wrong ?? '';
             const pc = g && g.wrong != null ? Math.round((it.max_points - g.wrong) / it.max_points * 1000) / 10 : null;
             return a ? `<td class="small muted">Make-up essay</td>` : `<td><input ${canTeach?'':'disabled'} data-it="${it.id}" data-s="${x.id}" value="${w}" inputmode="numeric" placeholder="# wrong" class="${pc==null?'':pc>=P?'pass':'fail'}"><div class="pc" data-pc="${it.id}:${x.id}">${pc==null?'':pc+'%'}</div></td>`; }).join('')}</tr>`; }).join('')}
+        ${visitors.map(x => { const a = vAbsent.has(x.id);
+          return `<tr><td class="b">${esc(sname(x))} <span class="badge amber">Make-up</span>${a ? ' <span class="badge red">Absent</span>' : ''}</td>${items.map(hi => { const it = vItems[x.id + ':' + hi.id]; if (!it) return '<td class="small muted">—</td>';
+            const g = G[it.id+':'+x.id]; const w = g?.wrong ?? ''; const pc = g && g.wrong != null ? Math.round((it.max_points - g.wrong) / it.max_points * 1000) / 10 : null;
+            return a ? `<td class="small muted">Make-up essay</td>` : `<td><input ${canTeach?'':'disabled'} data-it="${it.id}" data-s="${x.id}" value="${w}" inputmode="numeric" placeholder="# wrong" class="${pc==null?'':pc>=P?'pass':'fail'}"><div class="pc" data-pc="${it.id}:${x.id}">${pc==null?'':pc+'%'}</div></td>`; }).join('')}</tr>`; }).join('')}
         </tbody></table></div><div class="ft row"><span class="small muted" id="qleft"></span><span class="sp"></span><a class="btn p big" href="#/class/${id}/teach/${teachSess.id}/drives">Next — schedule drives</a></div></div>`);
       const left = () => { const n = ct.querySelectorAll('input[data-it]').length - [...ct.querySelectorAll('input[data-it]')].filter(i => i.value.trim() !== '').length; const q = ct.querySelector('#qleft'); if (q) q.textContent = n ? `${n} score${n===1?'':'s'} still to enter` : 'All scores entered ✓'; };
       left(); wireSess();
       ct.querySelectorAll('input[data-it]').forEach(i => i.onchange = async () => {
-        const it = items.find(x => x.id === i.dataset.it); const raw = i.value.trim(); const w = raw === '' ? null : Number(raw);
+        const it = allItems.find(x => x.id === i.dataset.it); const raw = i.value.trim(); const w = raw === '' ? null : Number(raw);
         if (w != null && (isNaN(w) || w < 0 || w > it.max_points)) { toast(`Enter 0–${it.max_points}`, true); return; }
         const pts = w == null ? null : it.max_points - w;
         try { must(await sb.from('grades').upsert({ item_id:it.id, student_id:i.dataset.s, points:pts, wrong:w, entered_by:S.profile.id, updated_at:new Date().toISOString() }, { onConflict:'item_id,student_id' }));
@@ -1809,37 +1989,11 @@ PAGES.class = async (id, tab, sub, step) => {
       return;
     }
 
-    if (teachStep === 'drives') {
-      const ids = students.map(x => x.id); const nowIso = new Date().toISOString();
-      const [asDriver, asObs] = ids.length ? await Promise.all([
-        sb.from('lessons').select('student_id,starts_at').eq('status','scheduled').gte('starts_at', nowIso).in('student_id', ids).order('starts_at').then(must),
-        sb.from('lessons').select('observer_id,starts_at').eq('status','scheduled').gte('starts_at', nowIso).in('observer_id', ids).order('starts_at').then(must) ]) : [[], []];
-      await loadForf();
-      const nextOf = (sid) => asDriver.find(l => l.student_id === sid)?.starts_at || null;
-      const bookedN = (sid) => asDriver.filter(l => l.student_id === sid).length;
-      const obsN = (sid) => asObs.filter(l => l.observer_id === sid).length;
-      const doneHrs = (x) => { const p = prog[x.id] || {}; return (p.btw_min||0) >= 600 && (p.obs_min||0) >= 360; };
-      const sort = ['need','town','name'].includes(new URLSearchParams(location.hash.split('?')[1]||'').get('sort')) ? new URLSearchParams(location.hash.split('?')[1]).get('sort') : 'need';
-      const list = students.filter(x => x.status !== 'withdrawn').slice().sort((a,b) => sort === 'town' ? (a.city||'~').localeCompare(b.city||'~') || a.last_name.localeCompare(b.last_name)
-        : sort === 'name' ? a.last_name.localeCompare(b.last_name) : (doneHrs(a) - doneHrs(b)) || ((prog[a.id]?.btw_min||0) - (prog[b.id]?.btw_min||0)) || a.last_name.localeCompare(b.last_name));
-      const need = list.filter(x => !doneHrs(x)), none = need.filter(x => !nextOf(x.id));
-      const base = `#/class/${id}/teach/${teachSess.id}/drives`;
-      ct.innerHTML = teachHead + `<div class="alert ${none.length ? '' : 'blue'} small mb"><div><b>${need.length} of ${list.length}</b> still need hours · <b class="${none.length?'red':''}">${none.length}</b> ${none.length===1?'has':'have'} no drive booked${none.length ? ' — schedule them first' : ''} · <b>${asDriver.length}</b> drives booked</div></div>
-        <div class="card"><div class="hd"><h3>Schedule drives for this class</h3><span class="sp"></span><div class="seg">${[['need','Needs hours'],['town','By town'],['name','A–Z']].map(([k,l]) => `<a class="${sort===k?'on':''}" href="${base}?sort=${k}">${l}</a>`).join('')}</div></div>
-        <div class="bd np tw"><table class="t stack"><thead><tr><th>Student</th><th>Town · school</th><th>Behind the wheel (10h)</th><th>Observation (6h)</th><th>Next drive</th><th></th></tr></thead><tbody>
-        ${list.map(x => { const p = prog[x.id] || {}; const nx = nextOf(x.id); const fd = (S.forf||{})[x.id];
-          return `<tr><td class="b"><a href="#/student/${x.id}">${esc(sname(x))}</a> ${sixTag(x)}${x.payer==='student'?' <span class="badge">Adult</span>':''}${x.night_consent?' <span class="badge" title="Parent OK\'d drives until 10 p.m.">Night OK</span>':''}</td>
-            <td>${townTag(x.city) || '<span class="muted small">No town</span>'}<div class="small muted">${esc(x.high_school||'')}</div></td>
-            <td>${bar(p.btw_min,600)}<span class="small">${hrs(p.btw_min)}</span></td>
-            <td>${bar(p.obs_min,360)}<span class="small">${hrs(p.obs_min)}</span>${obsN(x.id) ? `<div class="small muted">${obsN(x.id)} booked</div>` : ''}</td>
-            <td class="small">${nx ? `${fmtDT(nx)}${bookedN(x.id) > 1 ? `<div class="muted">+${bookedN(x.id)-1} more</div>` : ''}` : doneHrs(x) ? '<span class="st green">Hours done ✓</span>' : '<span class="red">None booked</span>'}${fd ? `<div><span class="badge red">Forfeit $${fd} due</span></div>` : ''}</td>
-            <td class="c-act">${doneHrs(x) ? '' : `<button class="btn sm ${nx?'':'p'}" data-sch="${x.id}" ${fd?'title="The forfeit fee must be paid before the next drive"':''}>${ic('cal')}Schedule</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">No students in this class yet.</td></tr>'}
-        </tbody></table></div></div>`;
-      ct.querySelectorAll('[data-sch]').forEach(b => b.onclick = () => lessonForm({ studentId: b.dataset.sch, instructorId: teacherView() ? S.profile.id : undefined }));
-      return;
-    }
+    if (teachStep === 'drives') { await classDrives(ct, teachHead, `#/class/${id}/teach/${teachSess.id}/drives`, true); return; }
   }
   const attMode = tab === 'attendance' || (tab === 'teach' && teachStep === 'attendance');
+
+  if (tab === 'drives') { await classDrives(ct, '', `#/class/${id}/drives`, true); return; }
 
   if (tab === 'roster') {
     ct.innerHTML = `<div class="card"><div class="hd"><h3>Students</h3><span class="sp"></span>${isStaff()?`<button class="btn sm p" id="as">${ic('plus')}Add student</button>`:''}</div><div class="bd np tw">${students.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Classroom (30h)</th><th>Behind wheel (10h)</th><th>Observation (6h)</th><th class="hide-m">Missed / essays</th></tr></thead><tbody>${students.map(s => { const p = prog[s.id]||{};
@@ -1903,13 +2057,17 @@ PAGES.class = async (id, tab, sub, step) => {
     if (sess) { const vm = must(await sb.from('chapter_marks').select('*, students(id,first_name,last_name,city,class_id)').eq('session_id', sess.id));
       visitors = vm.filter(m => m.students && m.students.class_id !== id); const seen = new Set();
       visitors = visitors.filter(m => !seen.has(m.student_id) && seen.add(m.student_id)).map(m => m.students);
-      marks = marks.concat(vm.filter(m => m.students && m.students.class_id !== id)); }
+      marks = marks.concat(vm.filter(m => m.students && m.students.class_id !== id));
+      // make-ups booked ahead on the School calendar (0029) are on tonight's roster too
+      const bk = must(await sb.from('makeup_bookings').select('student_id, students(id,first_name,last_name,city,class_id,classes(curriculum_version_id))').eq('session_id', sess.id).eq('status', 'booked'));
+      bk.forEach(b => { if (b.students && !seen.has(b.student_id)) { seen.add(b.student_id); if (b.students.classes) CLASS_VER[b.students.class_id] = b.students.classes.curriculum_version_id; visitors.push(b.students); } });
+      if (visitors.length) marks = marks.concat(must(await sb.from('chapter_marks').select('*').in('student_id', visitors.map(v => v.id)))); }
     const M = {}; marks.forEach(m => M[m.student_id+':'+m.outline_seq] = m);
     const canMark = isMgr() || canTeach || (sess && sess.taught_by === S.profile.id);
     const roster = students.concat(visitors);
     const checksCell = (st) => `<div class="mini">${STU_CHECKS.slice(0,3).map(([k,l]) => `<span class="${checkVal(st,k)?'on':''}" title="${l}">${l.split(' ')[0]}</span>`).join('')}${isMgr()?payBadge(st.id):''}</div>`;
     const head = tab === 'teach' ? teachHead : `<div class="row mb"><div class="seg"><a class="${view==='tonight'?'on':''}" href="#/class/${id}/attendance/${sess?.id||''}">Tonight</a><a class="${view==='grid'?'on':''}" href="#/class/${id}/attendance/grid">Whole course</a></div><span class="sp"></span></div>`;
-    if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Schedule tab → Generate classes).</div>'; return; }
+    if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Syllabus tab → Generate classes).</div>'; return; }
 
     if (view === 'grid') {
       ct.innerHTML = head + `<div class="card"><div class="hd"><h3>Attendance — all chapters</h3><span class="small muted">Red = missed (essay due) · Green = present / essay in · tap a red box to record the essay</span></div>
@@ -1933,7 +2091,7 @@ PAGES.class = async (id, tab, sub, step) => {
         const vis = st.class_id !== id;
         return `<div class="arow" data-st="${st.id}"><div class="nm"><a class="b" href="#/student/${st.id}">${esc(sname(st))}</a> ${sixTag(st)} ${vis?'<span class="badge amber">Make-up</span>':''}${townTag(st.city)}${!vis&&sess.class_no===1?checksCell(st):''}</div>
           <div class="pa"><button type="button" class="big pbtn ${k==='present'?'on':''}" data-v="present" ${canMark?'':'disabled'}>✓ Here</button><button type="button" class="big abtn ${k==='absent'?'on':''}" data-v="absent" ${canMark?'':'disabled'}>✕ Absent</button></div></div>`; }).join('') || '<div class="empty">No students.</div>'}
-      </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Sessions tab.</div>'}
+      </div>${canMark?`<div class="ft row"><button class="btn" id="amk">${ic('plus')}Add make-up student</button><span class="sp"></span><button class="btn p big" id="sva">Save attendance</button></div>`:''}</div>` : '<div class="alert">This session has no Class # — edit it on the Syllabus tab.</div>'}
       ${sess.class_no===1 ? `<div class="note mt"><div><b>First night:</b> collect each student's documents — tap <b>Collect documents</b>, pick the student, and snap a photo of each one.</div><a class="btn p" href="#/documents/students/${id}">${ic('camera')} Collect documents</a></div>`:''}`;
     const qz = ct.querySelector('#quiz'); if (qz) qz.onclick = () => quizModal(seqs, `Class ${sess.class_no} · ${classChapters(sess.class_no, id)}`);
     ct.querySelector('#ss').onchange = (e) => location.hash = `#/class/${id}/${tab === 'teach' ? 'teach' : 'attendance'}/${e.target.value}`;
@@ -1962,7 +2120,7 @@ PAGES.class = async (id, tab, sub, step) => {
     const sva = ct.querySelector('#sva'); if (sva) sva.onclick = async () => {
       const rows = []; ct.querySelectorAll('.arow').forEach(r => { const on = r.querySelector('.pa button.on'); if (!on) return;
         const stu = roster.find(x => x.id === r.dataset.st); const mine = stu && stu.class_id !== id ? unitsForStudentClass(stu, sess.class_no) : seqs;
-        mine.forEach(o => { const old = M[r.dataset.st+':'+o.seq] || {}; rows.push({ student_id:r.dataset.st, outline_seq:o.seq, status:on.dataset.v, session_id:sess.id, made_up: on.dataset.v==='present' ? !!(old.made_up) : false, essay_received: on.dataset.v==='absent' ? !!old.essay_received : false, updated_by:S.profile.id, updated_at:new Date().toISOString() }); }); });
+        mine.forEach(o => { const old = M[r.dataset.st+':'+o.seq] || {}; rows.push({ student_id:r.dataset.st, outline_seq:o.seq, status:on.dataset.v, session_id:sess.id, made_up: on.dataset.v==='present' ? !!(old.made_up || (stu && stu.class_id !== id)) : false, essay_received: on.dataset.v==='absent' ? !!old.essay_received : false, updated_by:S.profile.id, updated_at:new Date().toISOString() }); }); });
       if (!rows.length) return toast('Tap Here or Absent for each student first', true);
       try { must(await sb.from('chapter_marks').upsert(rows, { onConflict:'student_id,outline_seq' })); toast(`Attendance saved (${ct.querySelectorAll('.arow .pa button.on').length} students)`); if (tab === 'teach') location.hash = `#/class/${id}/teach/${sess.id}/lesson`; else route(); } catch (e) { toast(friendly(e), true); } };
   }
@@ -2621,7 +2779,7 @@ PAGES.settings = async () => {
       ${inp('license_alert_days','Start instructor certificate alerts (days before expiration)', st.license_alert_days??60, 'number','min="30" max="90"')}
       <div class="fr">${inp('passing_pct','Passing score for quizzes & exams (%)', st.passing_pct??75, 'number','min="50" max="100"')}${inp('max_requests_per_week','Drive requests per student per week', st.max_requests_per_week??3, 'number','min="1" max="10"')}</div>
       ${isAdmin()?'<button class="btn p">Save</button>':'<div class="small muted">Only Admin can change school policies.</div>'}</form></div></div>
-    <div class="card"><div class="hd"><h3>Classrooms</h3></div><div class="bd np"><table class="t">${S.locations.map(l=>`<tr><td><input class="i" data-loc="${l.id}" value="${esc(l.name)}"></td><td style="width:90px"><input class="i" data-code="${l.id}" value="${esc(l.code||'')}"></td></tr>`).join('')}</table><div style="padding:12px 16px"><button class="btn p" id="sl">Save classrooms</button></div></div></div></div>
+    <div class="card"><div class="hd"><h3>Classrooms</h3></div><div class="bd np"><table class="t">${S.locations.map(l=>`<tr><td><input class="i" data-loc="${l.id}" value="${esc(l.name)}"></td><td style="width:90px"><input class="i" data-code="${l.id}" value="${esc(l.code||'')}"></td><td style="width:64px"><input type="color" class="i" data-color="${l.id}" value="${esc(l.color||'#64748b')}" title="Color on the School calendar" style="padding:2px;height:38px"></td></tr>`).join('')}</table><div class="small muted" style="padding:8px 16px 0">Each classroom's color is used on the School calendar.</div><div style="padding:12px 16px"><button class="btn p" id="sl">Save classrooms</button></div></div></div></div>
     <div class="card mt"><div class="hd"><h3>Import from spreadsheets</h3><span class="sp"></span><a class="btn p" href="#/import">${ic('file')}Open importer</a></div><div class="bd small">Bring classes, rosters, attendance, grades, drive history and vehicles over from the school's Google Sheets or Excel files. You'll see a preview before anything is saved, and running it again never makes duplicates.</div></div>
     <div class="card mt"><div class="hd"><h3>Programs &amp; prices</h3><span class="small muted">Shown on the public website and used for classes and sign-ups</span></div><div class="bd"><form id="pf">
       <div class="tw"><table class="t tbl"><thead><tr><th>Program</th><th style="width:120px">Price ($)</th><th>Schedule (shown on website)</th><th>Description</th></tr></thead><tbody>${PROGRAMS().map((p, i) => `<tr>
@@ -2678,7 +2836,7 @@ PAGES.settings = async () => {
     try { for (const [k,v] of Object.entries(d)) { const arr = v.split('\n').map(x => x.trim()).filter(Boolean); must(await sb.from('settings').upsert({ key:k, value: arr, updated_at:new Date().toISOString() })); S.settings[k] = arr; } toast('Lists saved'); } catch(x) { toast(friendly(x), true); } };
   pg.querySelector('#sf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     try { for (const [k,v] of Object.entries(d)) { must(await sb.from('settings').upsert({ key:k, value: Number(v), updated_at:new Date().toISOString() })); S.settings[k] = Number(v); } toast('Settings saved'); } catch(x) { toast(friendly(x), true); } };
-  pg.querySelector('#sl').onclick = async () => { try { for (const l of S.locations) { const name = pg.querySelector(`[data-loc="${l.id}"]`).value, code = pg.querySelector(`[data-code="${l.id}"]`).value; must(await sb.from('locations').update({ name, code }).eq('id', l.id)); }
+  pg.querySelector('#sl').onclick = async () => { try { for (const l of S.locations) { const name = pg.querySelector(`[data-loc="${l.id}"]`).value, code = pg.querySelector(`[data-code="${l.id}"]`).value, color = pg.querySelector(`[data-color="${l.id}"]`).value; must(await sb.from('locations').update({ name, code, color }).eq('id', l.id)); }
     S.locations = must(await sb.from('locations').select('*').order('name')); toast('Classrooms saved'); } catch(x) { toast(friendly(x), true); } };
 };
 
@@ -3124,6 +3282,7 @@ PAGES.home = async () => {
     canPay() ? sb.from('charges').select('*').eq('student_id', s.id).then(must) : [], canPay() ? sb.from('payments').select('*').eq('student_id', s.id).then(must) : [],
     s.kind==='driver_ed' ? sb.rpc('portal_classes').then(must).catch(() => []) : [], sb.rpc('portal_instructors').then(must).catch(() => []),
     s.kind==='driver_ed' ? sb.from('chapter_marks').select('outline_seq,status,essay_received,made_up').eq('student_id', s.id).then(must) : [] ]);
+  let mups = []; if (s.kind === 'driver_ed') { try { mups = must(await sb.rpc('portal_makeups')).filter(m => m.student_id === s.id && m.date >= localDate()); } catch (e) {} }
   const p = prog.find(x => x.student_id === s.id) || {}; const mine = lessons.filter(l => l.student_id === s.id);
   const next = mine.filter(l => l.status==='scheduled' && new Date(l.starts_at) > new Date());
   const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,x)=>a+Number(x.amount),0);
@@ -3138,6 +3297,7 @@ PAGES.home = async () => {
     <div class="card mb"><div class="hd"><h3>Next drive</h3><span class="sp"></span>${canRequest()?`<a class="btn sm p" href="#/request">${ic('plus')}Request</a>`:''}</div>
       <div class="bd">${nx ? `<div class="big-when">${fmtDs(nx.starts_at)} · ${fmtT(nx.starts_at)}</div><div class="small muted">${nx.role==='observer'?'Observing · ':''}${esc(nx.instructor_name||'')}</div>${placesHtml(nx)}${next.length>1?`<a class="small" href="#/drives">+${next.length-1} more</a>`:''}` : '<div class="muted">No drive booked.</div>'}</div></div>
     ${s.kind==='driver_ed' && nc ? `<div class="card mb"><div class="hd"><h3>Next class</h3></div><div class="bd"><div class="big-when">${fmtDs(nc.date)} · ${fmtTime(nc.start_time)}</div><div class="small muted">Class ${nc.class_no||''} · ${esc(classChapters(nc.class_no, s.class_id))}</div>${readFor(nc.class_no, s.class_id) ? `<div class="small mt">📖 <b>Read before class:</b> ${esc(readFor(nc.class_no, s.class_id))}</div>` : ''}${outlineFor(s.class_id).filter(o => o.class_no === nc.class_no && o.reading).map(o => `<div class="small mt">📖 ${esc(o.reading)}</div>`).join('')}</div></div>` : ''}
+    ${mups.length ? `<div class="card mb"><div class="hd"><h3>Make-up class${mups.length > 1 ? 'es' : ''}</h3></div><div class="bd">${mups.map(m => `<div class="mb"><div class="big-when">${fmtDs(m.date)} · ${fmtTime(m.start_time)}</div><div class="small muted">${esc(m.location || '')} · class ${esc(m.class_code)} · Class ${m.class_no || ''}${m.chapters ? ` · ${esc(m.chapters)}` : ''}</div></div>`).join('')}<div class="small muted">You'll take that night's quiz with the class.</div></div></div>` : ''}
     <div class="card mb"><div class="hd"><h3>My hours</h3></div><div class="bd">${s.kind==='driver_ed' ? prow('Classroom', p.classroom_min||0, 1800) + prow('Driving', p.btw_min||0, 600) + prow('Observing', p.obs_min||0, 360) : `<div class="prow"><span>Driving</span><b>${hrs(p.btw_min)}</b></div>`}</div></div>
     ${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : ''}
     ${handouts.length ? `<div class="card mb"><div class="hd"><h3>Handouts</h3></div><div class="bd np">${handouts.map(h => `<button class="li-btn" data-ho="${esc(h.file_path)}">${ic('file')}<span>${esc(h.title)}</span></button>`).join('')}</div></div>` : ''}
@@ -3187,17 +3347,20 @@ PAGES.request = async () => {
   const wk = mondayOf(localDate()); const used = reqs.filter(r => r.kind === 'book' && localDate(new Date(r.created_at)) >= wk).length;
   const left = due > 0 ? 0 : Math.max(cap - used, 0);
   pg.innerHTML = `${due > 0 ? `<div class="note warn"><div><b>Forfeit fee due — ${money(due)}</b><div class="small">You missed or cancelled a drive within 24 hours. A parent can pay the fee in their app (Payments). Once it's paid you can request drives again.</div></div></div>` : ''}
-    ${slots.length ? `<div class="card mb"><div class="hd"><h3>Open spots — just ask</h3><span class="small muted">Instructors with free time</span></div><div class="bd np tw"><table class="t stack tbl"><thead><tr><th>Date</th><th>Time</th><th>Instructor</th><th>Area</th><th></th></tr></thead><tbody>${slots.map(o => `<tr><td class="c-time"><b>${fmtDs(o.starts_at)}</b></td><td>${fmtT(o.starts_at)} – ${fmtT(o.ends_at)}</td><td>${esc(o.instructor)}</td><td>${esc(o.area||'')}${o.note?`<div class="sub">${esc(o.note)}</div>`:''}</td><td class="c-act">${o.asked ? '<span class="st amber">You asked</span>' : `<button class="btn sm p" data-ask="${o.id}" ${left?'':'disabled'}>Ask for this spot</button>`}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+    <div class="card mb"><div class="hd"><h3>When instructors can drive</h3></div><div class="bd"><p class="small muted" style="margin-top:0"><b>Available</b> times: tap to send a request. <b>💬 Just ask</b> times: tap to text that instructor and ask for the spot.</p><div id="avcal"></div></div></div>
     <div class="grid g2"><div class="card"><div class="hd"><h3>New request</h3><span class="sp"></span><span class="badge ${left?'blue':'red'}">${left} of ${cap} left this week</span></div><div class="bd"><form id="rf">
       <p class="small muted">Your request goes to every instructor. The first one who can take it schedules the drive and you'll get a confirmation.</p>
       ${sel('pref','Instructor', [['','Any instructor (fastest)']].concat(staff.map(t => [t.id, t.full_name + (t.area?` — ${t.area}`:'')])))}
       ${txt('availability','When are you available? (days, times, pickup spot)','', 'required placeholder="Tue or Thu after 3:30, pickup at Exeter High School"')}${txt('message','Anything else? (optional)','')}
       <button class="btn p big" ${left?'':'disabled'}>${left?'Send request':due>0?'Forfeit fee must be paid first':'Weekly limit reached'}</button>${left?'':`<div class="small muted mt">You can send up to ${cap} requests a week. New week starts Monday.</div>`}</form></div></div>
     <div class="card"><div class="hd"><h3>My requests</h3></div><div class="bd np">${reqs.length?`<table class="t">${reqs.map(r=>`<tr><td><span class="badge ${r.status==='open'?(r.handled_by?'blue':'amber'):r.status==='scheduled'?'green':''}">${r.status==='open'&&r.handled_by?'picked up':esc(r.status)}</span></td><td class="small">${esc(r.kind)} · ${esc(r.availability||r.message||'')}${r.preferred_instructor_id?`<div class="muted">Asked for ${esc((staff.find(t=>t.id===r.preferred_instructor_id)||{}).full_name||'an instructor')}</div>`:''}</td><td class="small muted">${fmtDs(r.created_at)}</td></tr>`).join('')}</table>`:'<div class="empty">No requests yet.</div>'}</div></div></div>`;
-  pg.querySelectorAll('[data-ask]').forEach(b => b.onclick = () => { const o = slots.find(x => x.id === b.dataset.ask);
+  const askSlot = (o) => {
+    if (o.asked) return toast('You already asked for this time — your instructor will confirm.');
+    if (!left) return toast(due > 0 ? 'The forfeit fee must be paid first' : 'Weekly request limit reached', true);
     modal({ title:'Ask for this spot', submit:'Send to ' + o.instructor, body:`<p><b>${fmtDT(o.starts_at)} – ${fmtT(o.ends_at)}</b> with ${esc(o.instructor)}</p>${txt('message','Pickup spot / message (optional)','', 'placeholder="Pick me up at Exeter High School"')}<div class="small muted">Counts as one of your ${cap} requests this week.</div>`,
       onSubmit: async (d) => { must(await sb.from('drive_requests').insert({ student_id:s.id, kind:'book', slot_id:o.id, preferred_instructor_id:o.instructor_id, availability:`Open spot: ${fmtDT(o.starts_at)} – ${fmtT(o.ends_at)}`, message:d.message||null, requested_by:S.profile.id }));
-        toast('Sent — ' + o.instructor + ' will confirm'); route(); } }); });
+        toast('Sent — ' + o.instructor + ' will confirm'); route(); } }); };
+  availCalendar(pg.querySelector('#avcal'), { staff:false, onRequest: askSlot, onAsk: (o) => askInstructor(o, s) });
   pg.querySelector('#rf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     if (!d.availability?.trim()) return toast('Tell us when you are available', true);
     try { must(await sb.from('drive_requests').insert({ student_id:s.id, kind:'book', availability:d.availability, message:d.message||null, preferred_instructor_id: d.pref || null, requested_by:S.profile.id })); toast('Request sent to the instructors'); route(); } catch(x) { toast(friendly(x), true); } };

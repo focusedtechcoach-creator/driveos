@@ -110,3 +110,11 @@ The developer login has a **Square card payments** card at the top of Settings. 
 ## Deploying front-end changes
 
 Bump the `?v=` numbers on `styles.css` and `app.js` in `app/app.html` with every change, or browsers and phones keep running the cached old version. `app.html` itself is served `no-cache` (see `app/_headers`).
+
+## Driving availability, Drives tab and School calendar (0029)
+
+- Run `0029_drive_calendar_makeups.sql`.
+- **Availability** (menu; was "Open spots"): instructors add each date and time they can drive, as **Book me** (staff book drives into it; students send a request) or **Just ask** (students tap it and their phone opens a text to that instructor). A block stays open for more drives until a drive fills it.
+- Class tabs: **Syllabus** (was "Schedule": class #, chapters, dates) and **Drives**: who still needs hours plus a week view of every instructor's availability and booked drives; tap a block to book. The Teach flow's last step shows the same view.
+- Students: **Request** shows every instructor's availability for the week (Available → request, 💬 Just ask → text the instructor).
+- **School calendar** (staff menu): every class night for the month, colored by classroom with a legend (colors in Settings → Classrooms). Tap a night to open it or **add a make-up student**. Booked make-ups (`makeup_bookings`) appear on that night's Attendance with a Make-up badge, take that night's quiz (graded into their own class's gradebook), see it on their Home screen, and get a reminder text (outbox kind `makeup`).
