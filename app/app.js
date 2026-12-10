@@ -3112,8 +3112,8 @@ PAGES.curriculum = async (cid, vid) => {
   const go = (c, v) => location.hash = `#/curriculum/${c}${v ? '/' + v : ''}`;
   const [bc, bl] = VER_BADGE[ver?.status] || ['',''];
 
-  // the curriculum / version box is for the developer only — the school asks Josh to change the curriculum
-  const devBox = S.profile.role === 'developer';
+  // the curriculum / version box is hidden for everyone — curriculum changes go through Josh (directly in the database)
+  const devBox = false;
   pg.innerHTML = curTabs('c') + (devBox ? `
     <div class="card mb"><div class="bd">
       <div class="row cur-top">
