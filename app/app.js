@@ -465,7 +465,7 @@ function navItems() {
   if (!isStaff()) return [['home','Home','home']].concat((S.myStudents||[]).some(x => x.kind === 'driver_ed') ? [['study','Study','book']] : []).concat([['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']]);   // students never see payments
   // 5th field = dropdown group in the sidebar (Schedule holds drives, the school calendar and availability)
   const G = ['Schedule','cal'];
-  const items = [['today','Today','home'],['schedule','Scheduled drives','car',G],['calendar','School calendar','cal',G],['slots','Availability','clock',G],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book']];
+  const items = [['today','Today','home'],['schedule', teacherView() ? 'My Schedule' : 'Scheduled drives','car',G],['calendar','School calendar','cal',G],['slots','Availability','clock',G],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book']];
   if (isMgr()) items.push(['payments','Payments','card'], ['fleet','Fleet','car']);   // teachers (instructor role) never see Payments or Fleet
   items.push(['staff', isMgr() ? 'Staff' : 'My license', 'badge']);
   items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar']);
@@ -939,7 +939,7 @@ function driveTable(lessons, sessions = [], { days = null, empty = 'Nothing sche
 }
 
 PAGES.schedule = async () => {
-  const pg = shell('Scheduled drives', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
+  const pg = shell(teacherView() ? 'My Schedule' : 'Scheduled drives', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
   document.getElementById('nd').onclick = () => lessonForm();
   await loadOutline();
   const params = new URLSearchParams(location.hash.split('?')[1]||'');
