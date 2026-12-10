@@ -1379,7 +1379,79 @@ async function shrinkImage(file, max = 1800, q = 0.82) {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); return blob ? new File([blob], (file.name||'photo').replace(/\.\w+$/,'') + '.jpg', { type:'image/jpeg' }) : file;
   } catch (e) { return file; }
 }
+/* ---- photos of documents → clean PDFs ----
+   Any picture of a document (camera or upload) is cropped to the page, cleaned up like a scan (grey, white paper,
+   dark text) and saved as a one-page PDF. Used automatically by putFile for every document bucket, and by the
+   Admin tool in Settings that converts photos already on file (the original photo is kept on record). */
+const DOC_BUCKETS = ['student-docs', 'class-docs', 'school-docs', 'teach-resources'];
+const isPhoto = (f) => /^image\//.test(f?.type || '') && f.type !== 'image/gif';
+async function photoToPdf(file) {
+  await loadScript('vendor/pdf-lib.min.js');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    let w = img.naturalWidth || 1700, h = img.naturalHeight || 2200; const k = Math.min(1, 2000 / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
+    // find the sheet of paper: rows/columns that are mostly bright, measured on a small copy
+    const sw = 240, sh = Math.max(1, Math.round(240 * h / w)); const s = document.createElement('canvas'); s.width = sw; s.height = sh;
+    const sg = s.getContext('2d', { willReadFrequently: true }); sg.drawImage(c, 0, 0, sw, sh); const sd = sg.getImageData(0, 0, sw, sh).data;
+    const lum = new Float32Array(sw * sh); let mx = 0; for (let i = 0; i < sw * sh; i++) { lum[i] = 0.299 * sd[i*4] + 0.587 * sd[i*4+1] + 0.114 * sd[i*4+2]; if (lum[i] > mx) mx = lum[i]; }
+    const T = mx * 0.72; const rowOk = (y) => { let n = 0; for (let x = 0; x < sw; x++) if (lum[y*sw+x] > T) n++; return n / sw > 0.45; };
+    const colOk = (x) => { let n = 0; for (let y = 0; y < sh; y++) if (lum[y*sw+x] > T) n++; return n / sh > 0.45; };
+    let y0 = 0, y1 = sh - 1, x0 = 0, x1 = sw - 1; while (y0 < sh && !rowOk(y0)) y0++; while (y1 > y0 && !rowOk(y1)) y1--; while (x0 < sw && !colOk(x0)) x0++; while (x1 > x0 && !colOk(x1)) x1--;
+    let cx = 0, cy = 0, cw = w, ch = h; const area = ((x1 - x0) * (y1 - y0)) / (sw * sh);
+    if (area > 0.3 && area < 0.97) { const pad = 0.015; cx = Math.max(0, Math.round((x0 / sw - pad) * w)); cy = Math.max(0, Math.round((y0 / sh - pad) * h));
+      cw = Math.min(w - cx, Math.round(((x1 - x0) / sw + 2 * pad) * w)); ch = Math.min(h - cy, Math.round(((y1 - y0) / sh + 2 * pad) * h)); }
+    // scan look: greyscale, stretch so the paper is white and the ink is dark
+    const o = document.createElement('canvas'); o.width = cw; o.height = ch; const og = o.getContext('2d', { willReadFrequently: true }); og.drawImage(c, cx, cy, cw, ch, 0, 0, cw, ch);
+    const id = og.getImageData(0, 0, cw, ch), d = id.data, hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) { const v = (0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2]) | 0; d[i] = v; hist[v]++; }
+    const total = d.length / 4; let acc = 0, lo = 0, hi = 255; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc < total * 0.02) lo = v; if (acc < total * 0.55) hi = v; }
+    const white = Math.max(hi, lo + 40), span = white - lo;
+    for (let i = 0; i < d.length; i += 4) { let v = (d[i] - lo) / span; v = v >= 1 ? 1 : v <= 0 ? 0 : Math.pow(v, 1.25); const b = Math.round(v * 255); d[i] = d[i+1] = d[i+2] = b; }
+    og.putImageData(id, 0, 0);
+    const jpg = await new Promise(r => o.toBlob(r, 'image/jpeg', 0.82)); const bytes = new Uint8Array(await jpg.arrayBuffer());
+    const { PDFDocument } = window.PDFLib; const pdf = await PDFDocument.create(); const im = await pdf.embedJpg(bytes);
+    const land = cw > ch * 1.05; const PW = land ? 792 : 612, PH = land ? 612 : 792, m = 18; const sc = Math.min((PW - 2*m) / cw, (PH - 2*m) / ch);
+    const page = pdf.addPage([PW, PH]); page.drawImage(im, { x: (PW - cw * sc) / 2, y: (PH - ch * sc) / 2, width: cw * sc, height: ch * sc });
+    pdf.setTitle((file.name || 'Document').replace(/\.\w+$/, '')); pdf.setProducer('DriveOS');
+    return new File([await pdf.save()], (file.name || 'document').replace(/\.\w+$/, '') + '.pdf', { type: 'application/pdf' });
+  } finally { URL.revokeObjectURL(url); }
+}
+const DOC_TABLES = [['student_documents','student-docs','Student documents'],['class_documents','class-docs','Classroom documents'],['school_documents','school-docs','School documents'],['teach_resources','teach-resources','Teaching files']];
+async function photoDocCount() { let n = 0; for (const [t] of DOC_TABLES) { try { const { count } = await sb.from(t).select('id', { count:'exact', head:true }).like('mime', 'image/%'); n += count || 0; } catch (e) {} } return n; }
+async function convertPhotoDocs(onProgress) {
+  let done = 0, failed = 0;
+  for (const [t, bucket] of DOC_TABLES) {
+    const rows = must(await sb.from(t).select('id,file_path,mime').like('mime', 'image/%'));
+    for (const r of rows) {
+      try { const { data, error } = await sb.storage.from(bucket).download(r.file_path); if (error) throw error;
+        const pdf = await photoToPdf(new File([data], r.file_path.split('/').pop(), { type: r.mime }));
+        const path = r.file_path.replace(/\.\w+$/, '') + '-scan.pdf';
+        const up = await sb.storage.from(bucket).upload(path, pdf, { contentType: 'application/pdf', upsert: true }); if (up.error) throw up.error;
+        must(await sb.rpc('swap_doc_pdf', { p_table: t, p_id: r.id, p_path: path })); done++;
+      } catch (e) { console.error(e); failed++; }
+      onProgress && onProgress(done, failed);
+    }
+  }
+  return { done, failed };
+}
+async function photoPdfCard() {
+  const n = await photoDocCount();
+  return `<div class="card mb" id="p2pdf"><div class="hd"><h3>Document photos → PDF</h3></div><div class="bd">
+    <p class="small">Every new photo of a document is now saved as a clean PDF automatically — cropped to the page and cleaned up like a scan. The original photo is kept on record.</p>
+    ${n ? `<div class="row"><span><b>${n}</b> document${n === 1 ? '' : 's'} on file ${n === 1 ? 'is' : 'are'} still a photo.</span><span class="sp"></span><button type="button" class="btn p" id="p2go">Convert ${n} to PDF</button></div><div class="small muted mt" id="p2st"></div>` : '<div class="small green">✓ Every document on file is a PDF.</div>'}</div></div>`;
+}
+function bindPhotoPdf(root) { const b = root.querySelector('#p2go'); if (!b) return;
+  b.onclick = async () => { b.disabled = true; const st = root.querySelector('#p2st'); const n = Number((b.textContent.match(/\d+/) || [0])[0]);
+    const r = await convertPhotoDocs((d, f) => { st.textContent = `Converting… ${d + f} of ${n}${f ? ` · ${f} couldn't be converted` : ''}`; });
+    toast(`${r.done} document${r.done === 1 ? '' : 's'} converted to PDF${r.failed ? ` · ${r.failed} couldn't be converted` : ''}`, !!r.failed);
+    const card = root.querySelector('#p2pdf'); if (card) { card.outerHTML = await photoPdfCard(); bindPhotoPdf(root); } }; }
+
 async function putFile(bucket, folder, file) {
+  // photos of documents are saved as clean PDFs (falls back to the photo if the browser can't convert it)
+  if (DOC_BUCKETS.includes(bucket) && isPhoto(file)) { try { file = await photoToPdf(file); } catch (e) { console.warn('PDF conversion failed', e); } }
   const f = await shrinkImage(file); const ext = (f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g,'');
   const path = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
   const { error } = await sb.storage.from(bucket).upload(path, f, { contentType: f.type || 'application/octet-stream', upsert: false });
@@ -3104,6 +3176,10 @@ const settingsTabs = (on) => `<div class="tabs mb"><a class="${on==='general'?'o
 PAGES.settings = async (sub) => {
   if (sub === 'users') return usersPage();
   if (sub === 'vehicles') return vehiclesPage();
+  await settingsMain();
+  if (isAdmin()) { const pg = document.getElementById('pg'); const tabs = pg?.querySelector('.tabs'); if (tabs) { tabs.insertAdjacentHTML('afterend', await photoPdfCard()); bindPhotoPdf(pg); } }
+};
+async function settingsMain() {
   const pg = shell('Settings'); setTimeout(() => wireDemo(pg), 0);
   const st = S.settings;
   pg.innerHTML = settingsTabs('general') + demoCard() + (S.profile.role === 'developer' ? '<div id="sqcard"></div>' : '') + `
