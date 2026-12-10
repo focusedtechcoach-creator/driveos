@@ -2843,7 +2843,8 @@ PAGES.staff = async () => {
   const [inst, rates] = await Promise.all([ sb.from('instructors').select('*').then(must), (isMgr() ? sb.from('pay_rates').select('*') : sb.from('pay_rates').select('*').eq('profile_id', S.profile.id)).then(must) ]);
   const I = Object.fromEntries(inst.map(i => [i.profile_id, i])); const R = Object.fromEntries(rates.map(r => [r.profile_id, r]));
   S.staff = must(await sb.from('profiles').select('*').in('role',['developer','admin','office','instructor']).order('full_name')); S.staffMap = Object.fromEntries(S.staff.map(p => [p.id, p]));
-  const list = isMgr() ? S.staff : S.staff.filter(p => p.id === S.profile.id);
+  // sorted by first name (A→Z, ignoring capitals), then last name
+  const list = (isMgr() ? S.staff : S.staff.filter(p => p.id === S.profile.id)).slice().sort((a, b) => String(a.full_name||'').trim().localeCompare(String(b.full_name||'').trim(), 'en', { sensitivity:'base' }));
   const lic = (i) => { if (!i?.license_expires) return '<span class="badge">Not entered</span>'; const d = daysUntil(i.license_expires); return `<span class="badge ${d<0?'red':d<=30?'red':d<=Number(S.settings.license_alert_days||60)?'amber':'green'}">${d<0?'Expired':'Expires'} ${fmtD(i.license_expires)}</span>`; };
   pg.innerHTML = `${licenseHtml(await licenseAlerts(!isMgr()))}<div class="card"><div class="bd np tw"><table class="t stack"><thead><tr><th>Name</th><th>Role</th><th>Instructor certificate</th>${isAdmin()?'<th class="hide-m">Hourly rate</th>':''}<th></th></tr></thead><tbody>${list.map(p => { const i = I[p.id], r = R[p.id];
     return `<tr><td class="b">${esc(p.full_name)}${p.active?'':' <span class="badge">Inactive</span>'}<div class="small muted">${esc(p.email||'')} ${esc(p.phone||'')}</div></td><td><span class="badge blue">${ROLE_LABEL[p.role]}</span></td>
