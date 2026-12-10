@@ -467,8 +467,8 @@ function navItems() {
   const G = ['Schedule','cal'];
   const items = [['today','Today','home'],['schedule', teacherView() ? 'My Schedule' : 'Scheduled drives','car',G],['calendar','School calendar','cal',G],['slots','Availability','clock',G],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book']];
   if (isMgr()) items.push(['payments','Payments','card'], ['fleet','Fleet','car']);   // teachers (instructor role) never see Payments or Fleet
-  items.push(['staff', isMgr() ? 'Staff' : 'My license', 'badge']);
-  items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar']);
+  const P = [isMgr() ? 'Payroll' : 'My pay', 'dollar'];
+  items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar', P], ['staff', isMgr() ? 'Staff' : 'My license', 'badge', P]);
   if (isMgr()) items.push(['users','Users & log in as','users'], ['settings','Settings','gear']);
   return items;
 }
@@ -1657,7 +1657,6 @@ async function studentDocs(s, onDone, opts = {}) {
     box.querySelectorAll('[data-up]').forEach(inp => inp.onchange = async () => { const files = [...inp.files]; if (!files.length) return; const key = inp.dataset.up; const lab = inp.closest('label'); lab.classList.add('busy');
       try { for (const f of files) { const r = await putFile('student-docs', s.id, f);
           must(await sb.from('student_documents').insert({ student_id:s.id, doc_key:key, label:(req.find(x => x.key === key)||{}).label || EXTRA_DOC[key] || 'Other', file_path:r.path, mime:r.mime, uploaded_by:S.profile.id })); }
-        if (DOC_FLAG[key]) { try { await sb.rpc('set_student_check', { p_student:s.id, p_field:DOC_FLAG[key], p_value:true }); } catch (e) {} }
         toast('Saved to ' + s.first_name + '\'s documents'); docs = await load(); draw();
       } catch (e) { toast(friendly(e), true); lab.classList.remove('busy'); } });
     box.querySelectorAll('[data-v]').forEach(el => el.onclick = async () => { const d = docs.find(x => x.id === el.dataset.v); try { window.open(urls[d.id] || await fileUrl('student-docs', d.file_path), '_blank'); } catch (e) { toast(friendly(e), true); } });
@@ -1929,11 +1928,16 @@ async function classForm(c) {
 
 /* ---------- chapters, essays, checklist ---------- */
 const STU_CHECKS = [['birth_cert','Birth certificate'],['policy','Policies signed'],['family_10h','10 hours with family'],['contract_signed','School contract'],['sign_test','Sign test passed'],['glasses','Wears glasses / contacts']];
-const checkVal = (s, k) => k === 'policy' ? !!s.policy_signed_at : !!s[k];
-function checklistHtml(s, editable) {
-  return `<div class="cklist">${STU_CHECKS.map(([k,l]) => `<button type="button" class="ck ${checkVal(s,k)?'on':''}" data-ck="${k}" ${editable?'':'disabled'}><b>${checkVal(s,k)?'✓':''}</b>${l}</button>`).join('')}</div>`;
+// document items are received only when a copy is on file — never ticked by hand (tap to photograph / upload)
+const CK_DOC = { birth_cert:'birth_cert', policy:'policy', family_10h:'family_10h', contract_signed:'contract' };
+const checkVal = (s, k, have) => CK_DOC[k] ? !!(have && have.has(CK_DOC[k])) : !!s[k];
+function checklistHtml(s, editable, have) {
+  return `<div class="cklist">${STU_CHECKS.map(([k,l]) => { const on = checkVal(s,k,have);
+    if (CK_DOC[k]) return `<button type="button" class="ck ${on?'on':''}" data-ckdoc="${CK_DOC[k]}" ${editable?'':'disabled'} title="${on?'On file — tap to view or add pages':'Needed — tap to take a photo or upload it'}"><b>${on?'✓':'○'}</b>${l}<span class="small ${on?'':'muted'}" style="margin-left:auto">${on?'Received':'Needed'}</span></button>`;
+    return `<button type="button" class="ck ${on?'on':''}" data-ck="${k}" ${editable?'':'disabled'}><b>${on?'✓':''}</b>${l}</button>`; }).join('')}</div>`;
 }
 function bindChecklist(root, s) {
+  root.querySelectorAll('[data-ckdoc]:not([disabled])').forEach(b => b.onclick = () => studentDocs(s, () => route(), { first:[b.dataset.ckdoc] }));
   root.querySelectorAll('[data-ck]:not([disabled])').forEach(b => b.onclick = async () => {
     const k = b.dataset.ck, v = !b.classList.contains('on');
     try { must(await sb.rpc('set_student_check', { p_student: s.id, p_field: k, p_value: v }));
@@ -2266,7 +2270,9 @@ PAGES.class = async (id, tab, sub, step) => {
     const M = {}; marks.forEach(m => M[m.student_id+':'+m.outline_seq] = m);
     const canMark = isMgr() || canTeach || (sess && sess.taught_by === S.profile.id);
     const roster = students.concat(visitors);
-    const checksCell = (st) => `<div class="mini">${STU_CHECKS.slice(0,3).map(([k,l]) => `<span class="${checkVal(st,k)?'on':''}" title="${l}">${l.split(' ')[0]}</span>`).join('')}${isMgr()?payBadge(st.id):''}</div>`;
+    const rdocs = roster.length ? must(await sb.from('student_documents').select('student_id,doc_key').in('student_id', roster.map(x => x.id))) : [];
+    const haveBy = {}; rdocs.forEach(d => (haveBy[d.student_id] = haveBy[d.student_id] || new Set()).add(d.doc_key));
+    const checksCell = (st) => `<div class="mini">${STU_CHECKS.slice(0,3).map(([k,l]) => `<span class="${checkVal(st,k,haveBy[st.id])?'on':''}" title="${l}">${l.split(' ')[0]}</span>`).join('')}${isMgr()?payBadge(st.id):''}</div>`;
     const head = tab === 'teach' ? teachHead : `<div class="row mb"><div class="seg"><a class="${view==='tonight'?'on':''}" href="#/class/${id}/attendance/${sess?.id||''}">Tonight</a><a class="${view==='grid'?'on':''}" href="#/class/${id}/attendance/grid">Whole course</a></div><span class="sp"></span></div>`;
     if (!sess) { ct.innerHTML = '<div class="empty">Schedule the classes first (Syllabus tab → Generate classes).</div>'; return; }
 
@@ -2389,7 +2395,7 @@ function studentForm(s = {}, opts = {}) {
       <div class="small muted" data-payhint></div></div>
     <div class="optin">${chk('sms_consent', `<span><b>Text opt-in confirmed.</b> I confirm the student and parent/guardian agreed to receive texts from ${esc(SN())}: welcome &amp; login link, drive reminders and payment notices. They can reply STOP any time.</span>`, s.sms_consent ?? false)}</div>
     <div class="fr">${inp('prior_btw_min','Behind-the-wheel minutes before the app (transfer)', s.prior_btw_min||0, 'number','min="0"')}${inp('prior_obs_min','Observation minutes before the app (transfer or spreadsheet)', s.prior_obs_min||0, 'number','min="0"')}</div>
-    <div class="row">${chk('birth_cert','Birth certificate / proof of age', s.birth_cert)}${chk('family_10h','10 hours with family', s.family_10h)}${chk('contract_signed','School contract signed', s.contract_signed)}${chk('sign_test','Sign test passed', s.sign_test)}${chk('glasses','Wears glasses / contacts', s.glasses)}${chk('vision_ok','Vision test passed', s.vision_ok)}${chk('policy','Signed school policy on file', !!s.policy_signed_at)}${chk('night_consent','Parent consents to drives until 10 p.m.', s.night_consent)}${chk('iep','IEP / accommodations', s.iep)}</div>
+    <div class="row">${chk('sign_test','Sign test passed', s.sign_test)}${chk('glasses','Wears glasses / contacts', s.glasses)}${chk('vision_ok','Vision test passed', s.vision_ok)}${chk('night_consent','Parent consents to drives until 10 p.m.', s.night_consent)}${chk('iep','IEP / accommodations', s.iep)}</div>
     ${s.id ? sel('status','Status', [['enrolled','Enrolled'],['incomplete','Incomplete (may resume within 6 months)'],['completed','Completed'],['withdrawn','Withdrawn']], s.status) : ''}`,
     onOpen: async (f) => {
       const pay = f.querySelector('[name=payer]'), hint = f.querySelector('[data-payhint]'); let touched = !!s.payer;
@@ -2402,8 +2408,8 @@ function studentForm(s = {}, opts = {}) {
     onSubmit: async (d) => {
       const row = { kind:d.kind, first_name:d.first_name, middle_name:d.middle_name||null, last_name:d.last_name, dob:d.dob||null, sex:d.sex||null, phone:d.phone||null, email:d.email||null, address:d.address||null, city:d.city||null, state:(d.state||'NH').toUpperCase(), zip:d.zip||null, high_school:d.high_school||null,
         class_id: d.kind==='private' ? null : (d.class_id||null), parent_name:d.parent_name||null, parent_phone:d.parent_phone||null, parent_email:d.parent_email||null,
-        prior_btw_min:Number(d.prior_btw_min)||0, prior_obs_min:Number(d.prior_obs_min)||0, birth_cert:!!d.birth_cert, sms_consent:!!d.sms_consent, family_10h:!!d.family_10h, contract_signed:!!d.contract_signed, sign_test:!!d.sign_test, glasses:!!d.glasses, vision_ok:!!d.vision_ok, night_consent:!!d.night_consent, iep:!!d.iep,
-        policy_signed_at: d.policy ? (s.policy_signed_at || new Date().toISOString()) : null, payer: d.payer || 'parent' };
+        prior_btw_min:Number(d.prior_btw_min)||0, prior_obs_min:Number(d.prior_obs_min)||0, sms_consent:!!d.sms_consent, sign_test:!!d.sign_test, glasses:!!d.glasses, vision_ok:!!d.vision_ok, night_consent:!!d.night_consent, iep:!!d.iep,
+        payer: d.payer || 'parent' };
       if (onboard) { row.onboarded_at = new Date().toISOString(); row.onboarded_by = S.profile.id; }
       if (d.status) row.status = d.status;
       if (row.class_id && row.kind === 'driver_ed') {
@@ -2426,8 +2432,7 @@ function studentForm(s = {}, opts = {}) {
         toast(!row.sms_consent ? `${r.first_name} saved — no texts sent (opt-in not confirmed)` : n ? `${r.first_name} saved · welcome text${n>1?'s':''} with login link queued` : `${r.first_name} saved — add a phone number to send the login text`, !row.sms_consent || !n);
       } catch (e) { toast(friendly(e), true); }
       location.hash = `#/student/${r.id}`;
-      const ticked = Object.entries(DOC_FLAG).filter(([k, f]) => f === 'policy' ? !!row.policy_signed_at : !!row[f]).map(([k]) => k);
-      setTimeout(() => studentDocs(r, () => route(), { first: ticked }), 400);
+      setTimeout(() => studentDocs(r, () => route()), 400);
     } });
 }
 
@@ -2484,8 +2489,10 @@ PAGES.student = async (id, tab='overview') => {
   if (tab === 'overview') {
     await loadOutline();
     const waitDocs = (S.docWait||{})[id] || [];
-    const [marks, forf] = await Promise.all([ sb.from('chapter_marks').select('*').eq('student_id', id).then(must),
-      sb.from('lessons').select('id,starts_at,ends_at,cancel_reason,instructor_id').eq('student_id', id).eq('status','forfeit').order('starts_at', { ascending:false }).then(must) ]);
+    const [marks, forf, onFile] = await Promise.all([ sb.from('chapter_marks').select('*').eq('student_id', id).then(must),
+      sb.from('lessons').select('id,starts_at,ends_at,cancel_reason,instructor_id').eq('student_id', id).eq('status','forfeit').order('starts_at', { ascending:false }).then(must),
+      sb.from('student_documents').select('doc_key').eq('student_id', id).then(must) ]);
+    const have = new Set(onFile.map(d => d.doc_key));
     const pwCard = await paperworkCard(s);
     el.innerHTML = `${waitDocs.length ? `<div class="row mb" style="align-items:flex-start;gap:10px">${docBubble(waitDocs)}<span class="small muted" style="flex:1">${esc(s.first_name)} can keep taking classes and drives, but can't get the green card until these are in.</span>${isStaff()?`<button class="btn sm p" onclick="scanDocs('${s.id}')">${ic('camera')}Scan</button>`:''}</div>` : ''}<div class="grid g3 mb">
       ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Classroom</div><div class="v">${hrs(prog.classroom_min)}<span class="small muted"> / 30h</span></div>${bar(prog.classroom_min,1800)}</div>`:''}
@@ -2496,7 +2503,7 @@ PAGES.student = async (id, tab='overview') => {
       <div class="grid g2"><div class="card"><div class="hd"><h3>Contact</h3></div><div class="bd small">
         <p><b>Student:</b> ${esc(s.phone||'—')} · ${esc(s.email||'—')}<br><b>DOB:</b> ${fmtD(s.dob)} · <b>School:</b> ${esc(s.high_school||'—')}<br><b>Address:</b> ${esc([s.address,s.city].filter(Boolean).join(', ')||'—')}</p>
         <p><b>Parent:</b> ${esc(s.parent_name||'—')}<br>${esc(s.parent_phone||'')} ${esc(s.parent_email||'')}</p></div></div>
-      <div class="card"><div class="hd"><h3>First-night checklist</h3><span class="sp"></span>${isMgr()?payBadge(s.id):''}</div><div class="bd">${checklistHtml(s, true)}
+      <div class="card"><div class="hd"><h3>First-night checklist</h3><span class="sp"></span>${isMgr()?payBadge(s.id):''}</div><div class="bd">${checklistHtml(s, true, have)}
         <div class="row small mt muted">${[['Vision test', s.vision_ok],['Night drives until 10 p.m.', s.night_consent],['IEP', s.iep]].map(([l,v])=>`<span class="badge ${v?'green':''}">${v?'✓':'—'} ${l}</span>`).join('')}</div></div></div></div>
       ${s.kind==='driver_ed' ? `<div class="card mt"><div class="hd"><h3>Classes & essays</h3><span class="small muted">Tap a red box to enter the make-up essay</span></div><div class="bd" id="chs"></div></div>`:''}
       <div class="card mt"><div class="hd"><h3>Forfeited drives</h3><span class="badge ${forf.length?'red':''}">${forf.length}</span></div><div class="bd np">${forf.length ? `<table class="t stack"><thead><tr><th>Drive</th><th>Instructor</th><th>Reason</th></tr></thead><tbody>${forf.map(l=>`<tr><td>${fmtDT(l.starts_at)}</td><td>${esc((l.instructor_id ? staffName(l.instructor_id) : (l.instructor_name || '')))}</td><td class="small">${esc(l.cancel_reason||'Cancelled under 24 hours / no-show')}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No forfeits — nice.</div>'}</div></div>`;
