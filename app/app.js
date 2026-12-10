@@ -578,7 +578,7 @@ const passPct = () => Number(S.settings.passing_pct ?? 75);
 async function loadDocWait() { if (!isStaff()) { S.docWait = {}; return; } try { const rows = must(await sb.rpc('docs_waiting')); S.docWait = Object.fromEntries(rows.map(r => [r.student_id, r.missing])); } catch (e) { S.docWait = S.docWait || {}; } }
 window.scanDocs = async (sid) => { try { const st = must(await sb.from('students').select('*').eq('id', sid).single()); studentDocs(st, () => route()); } catch (e) { toast(friendly(e), true); } };
 const docTag = (sid) => { const m = (S.docWait||{})[sid]; return m && m.length ? docBubble(m) : ''; };
-// "Incomplete documents" bubble: tap to see exactly what's still missing (students and staff; parents only see payments)
+// "Incomplete documents" bubble: tap to see exactly what's still missing (students, parents and staff all see it)
 const docBubble = (missing, showDone) => missing && missing.length ? `<details class="docbub" onclick="event.stopPropagation()"><summary>Incomplete documents (${missing.length})</summary><ul>${missing.map(m => `<li>${esc(m)}</li>`).join('')}</ul><div class="small muted">Hand these to your classroom instructor.</div></details>` : (showDone ? '<span class="docbub ok">✓ All documents in</span>' : '');
 async function loadPay() { if (!isMgr()) { S.pay = {}; return; } try { const rows = must(await sb.rpc('payment_status')); S.pay = Object.fromEntries(rows.map(r => [r.student_id, r])); } catch (e) { S.pay = {}; } }
 function payBadge(sid, full) { if (!isMgr()) return ''; const p = (S.pay||{})[sid]; if (!p || p.status === 'none') return '';
@@ -3325,20 +3325,38 @@ function bindSchoolDocs(root, docs) {
   root.querySelectorAll('[data-sop]').forEach(b => b.onclick = async () => { const d = docs.find(x => x.id === b.dataset.sop);
     try { window.open(d.url ? d.url : await fileUrl('school-docs', d.file_path), '_blank'); } catch (e) { toast(friendly(e), true); } });
 }
-// Parent logins: read-only legal documents + their student's saved documents. Nothing else.
+// Everything the student or parent signed, read-only: e-signed device policy (name + time), school policies and contract
+// (with the signed copy the instructor saved, when there is one).
+function signedCard(s, saved) {
+  const copy = (key) => saved.filter(d => d.doc_key === key).map(d => `<button class="btn sm" data-sv="${esc(d.file_path)}">${ic('file')}Open signed copy</button>`).join(' ');
+  const row = (title, ok, detail, extra) => `<div class="sdoc"><div class="sdoc-ic">${ic('file')}</div><div class="sdoc-b"><div class="row" style="gap:8px;flex-wrap:wrap"><b>${title}</b><span class="badge ${ok ? 'green' : 'amber'}">${ok ? 'Signed' : 'Not signed yet'}</span></div>
+      ${detail ? `<div class="sdoc-d">${detail}</div>` : ''}${extra ? `<div class="row mt" style="gap:6px">${extra}</div>` : ''}</div></div>`;
+  const dp = s.device_policy_signed_at;
+  return `<div class="card mb"><div class="hd"><h3>Signed paperwork</h3></div><div class="bd np">
+    ${row('Electronic device policy', !!dp, dp ? `Signed “${esc(s.device_policy_name || '')}” · ${fmtDT(dp)}` : '', dp ? `<button class="btn sm" data-pol>View what was signed</button>` : '')}
+    ${row('School policies', !!s.policy_signed_at, s.policy_signed_at ? 'Signed ' + fmtDs(String(s.policy_signed_at).slice(0,10)) : '', copy('policy'))}
+    ${row('School contract', !!s.contract_signed, '', copy('contract'))}
+  </div></div>`;
+}
+function bindSigned(root) { const b = root.querySelector('[data-pol]'); if (b) b.onclick = () => modal({ title:'Electronic device policy', submit:'Close',
+  body:`<div style="white-space:pre-wrap">${esc(String(S.settings.device_policy_text || ''))}</div>`, onSubmit: () => {} }); }
+// Parent logins: read-only legal documents + their student's saved and signed documents. Nothing else.
 async function parentDocuments() {
   const pg = portalShell('Documents'); const s = S.curStudent;
   const [legal, saved] = await Promise.all([
     sb.from('school_documents').select('*').eq('audience', 'legal').is('archived_at', null).order('sort').order('title').then(must),
-    s ? sb.from('student_documents').select('id,label,file_path,mime,uploaded_at').eq('student_id', s.id).order('uploaded_at').then(must).catch(() => []) : [] ]);
+    s ? sb.from('student_documents').select('id,doc_key,label,file_path,mime,uploaded_at').eq('student_id', s.id).order('uploaded_at').then(must).catch(() => []) : [] ]);
   let miss = []; if (s && s.kind === 'driver_ed') { try { miss = (must(await sb.rpc('my_missing_docs')).find(x => x.student_id === s.id) || {}).missing || []; } catch (e) {} }
+  const signedKeys = ['policy','contract','device_policy'];
+  const files = saved.filter(d => !signedKeys.includes(d.doc_key));
   pg.innerHTML = `<p class="muted mb">Legal documents and ${s ? esc(s.first_name) + "'s" : 'your student\'s'} saved paperwork. Tap <b>Open</b> to view, print or download.</p>
+    ${s && s.kind === 'driver_ed' ? `<div class="mb">${docBubble(miss, true)}</div>` : ''}
+    ${s ? signedCard(s, saved) : ''}
     <div class="card mb"><div class="hd"><h3>${s ? esc(s.first_name) + "'s documents on file" : 'Documents on file'}</h3></div><div class="bd np">
-      ${miss.length ? `<div class="bd">${docBubble(miss, true)}</div>` : ''}
-      ${saved.length ? saved.map(d => `<button class="li-btn" data-sv="${esc(d.file_path)}">${ic('file')}<span>${esc(d.label || 'Document')}</span><span class="sp"></span><span class="small muted">${fmtDs(String(d.uploaded_at).slice(0,10))}</span></button>`).join('') : '<div class="empty">No documents on file yet. Your instructor saves them at the first class.</div>'}</div></div>
+      ${files.length ? files.map(d => `<button class="li-btn" data-sv="${esc(d.file_path)}">${ic('file')}<span>${esc(d.label || 'Document')}</span><span class="sp"></span><span class="small muted">${fmtDs(String(d.uploaded_at).slice(0,10))}</span></button>`).join('') : '<div class="empty">No documents on file yet. Your instructor saves them at the first class.</div>'}</div></div>
     ${legal.length ? schoolDocList(legal, false) : ''}
     <div class="small muted center">Questions? Call the office: <a href="tel:${tel(SP())}">${esc(SP())}</a></div>`;
-  bindSchoolDocs(pg, legal);
+  bindSchoolDocs(pg, legal); bindSigned(pg);
   pg.querySelectorAll('[data-sv]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('student-docs', b.dataset.sv), '_blank'); } catch (e) { toast(friendly(e), true); } });
 }
 async function portalDocuments() {
@@ -3350,7 +3368,9 @@ async function portalDocuments() {
     isStu && s.class_id ? sb.from('class_documents').select('id,title,file_path,uploaded_at').eq('class_id', s.class_id).eq('shared_with_students', true).is('archived_at', null).order('uploaded_at', { ascending:false }).then(must).catch(() => []) : [],
     isStu && s.kind === 'driver_ed' ? sb.rpc('portal_instructors').then(must).catch(() => []) : [] ]);
   const withPhone = staff.filter(t => t.phone);
+  let miss = []; if (isStu && s.kind === 'driver_ed') { try { miss = (must(await sb.rpc('my_missing_docs')).find(x => x.student_id === s.id) || {}).missing || []; } catch (e) {} }
   pg.innerHTML = `<p class="muted mb">Forms, guides and study help for driver's ed. Tap <b>Open</b> to view, print or download.</p>
+    ${isStu && s.kind === 'driver_ed' ? `<div class="mb">${docBubble(miss, true)}</div>` : ''}
     ${handouts.length ? `<div class="card mb"><div class="hd"><h3>From your class</h3></div><div class="bd np">${handouts.map(h => `<button class="li-btn" data-ho="${esc(h.file_path)}">${ic('file')}<span>${esc(h.title)}</span></button>`).join('')}</div></div>` : ''}
     ${docs.length ? schoolDocList(docs, false) : '<div class="card mb"><div class="empty">No documents yet.</div></div>'}
     ${withPhone.length ? `<details class="card mb"><summary class="hd"><h3>Instructor phone numbers</h3></summary><div class="bd"><div class="note"><div><b>For students only — not parents.</b><div class="small">Text your own instructor directly. Please don't put all instructors in a group text.</div></div></div>
@@ -3617,7 +3637,7 @@ PAGES.billing = async () => {
   const [ch, pm] = await Promise.all([ sb.from('charges').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).then(must), sb.from('payments').select('*').eq('student_id', s.id).order('created_at', { ascending:false }).then(must) ]);
   const due = ch.filter(c=>c.status!=='waived').reduce((a,c)=>a+Number(c.amount),0) - pm.reduce((a,x)=>a+Number(x.amount),0);
   let miss = []; try { miss = (must(await sb.rpc('my_missing_docs')).find(x => x.student_id === s.id) || {}).missing || []; } catch (e) {}
-  pg.innerHTML = `${s.kind==='driver_ed' && S.profile.role !== 'parent' ? `<div class="mb"><div class="small muted mb">${esc(s.first_name)}'s paperwork</div>${docBubble(miss, true)}</div>` : ''}${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : `<div class="card mb"><div class="bd row"><div><div class="small muted">Balance due</div><div style="font-size:28px;font-weight:700;color:${due>0?'var(--red)':'var(--green)'}">${money(Math.max(due,0))}</div></div><span class="sp"></span>${due<=0?'<span class="badge green">Paid in full</span>':'<span class="small muted">A parent can pay from their login.</span>'}</div></div>`}
+  pg.innerHTML = `${s.kind==='driver_ed' ? `<div class="mb"><div class="small muted mb">${esc(s.first_name)}'s paperwork</div>${docBubble(miss, true)}</div>` : ''}${canPay() && due > 0 ? `<div class="card mb"><div class="bd">${payBox(due)}</div></div>` : `<div class="card mb"><div class="bd row"><div><div class="small muted">Balance due</div><div style="font-size:28px;font-weight:700;color:${due>0?'var(--red)':'var(--green)'}">${money(Math.max(due,0))}</div></div><span class="sp"></span>${due<=0?'<span class="badge green">Paid in full</span>':'<span class="small muted">A parent can pay from their login.</span>'}</div></div>`}
     <div class="grid g2"><div class="card"><div class="hd"><h3>Charges</h3></div><div class="bd np">${ch.length?`<table class="t">${ch.map(c=>`<tr><td>${esc(c.description||c.kind)}<div class="small muted">${fmtD(c.created_at)}</div></td><td>${c.status==='waived'?`<s>${money(c.amount)}</s> <span class="badge">Waived</span>`:money(c.amount)}</td></tr>`).join('')}</table>`:'<div class="empty">No charges.</div>'}</div></div>
     <div class="card"><div class="hd"><h3>Payments</h3></div><div class="bd np">${pm.length?`<table class="t">${pm.map(x=>`<tr><td>${money(x.amount)}${Number(x.fee)?`<div class="small muted">+ ${money(x.fee)} card fee</div>`:''}</td><td><span class="badge">${esc(x.method)}</span></td><td class="small muted">${fmtD(x.created_at)}</td></tr>`).join('')}</table>`:'<div class="empty">No payments yet.</div>'}</div></div></div>`;
   bindPayBox(pg, due, s.id);
