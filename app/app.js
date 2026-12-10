@@ -3455,9 +3455,29 @@ function teachGuideHtml(units, res, attDone) {
     tests.length ? `<li><b>Chapter test</b> — at the end of class${tests.filter(t => t.unit === tests[0].unit).length > 1 ? ' (use one version per chapter; A and B are interchangeable)' : ''}. Check it with the key and record the number wrong:<div class="tg">${tests.map(item).join('')}</div></li>` : '',
     exam.length ? `<li><b>Final exam</b>. Afterward, take a photo of each student's graded exam (Documents → student → <b>Final exam</b>) — it goes in the state record:<div class="tg">${exam.map(item).join('')}</div></li>` : '',
     `<li><b>Assign the reading</b> for next class and schedule drives.</li>` ].filter(Boolean);
-  return `<div class="card mb"><div class="hd"><h3>Teaching guide</h3><span class="sp"></span><span class="small muted">Staff only · answer keys never go to students</span></div><div class="bd"><ol class="tguide">${steps.join('')}</ol></div></div>`;
+  return `<div class="card mb" data-tg-units="${esc(JSON.stringify(units.map(u => ({ c: u.class_no, l: u.label, t: u.title || '' }))))}"><div class="hd"><h3>Teaching guide</h3><span class="sp"></span><span class="small muted">Staff only · answer keys never go to students</span>${isAdmin() ? `<button type="button" class="btn sm" data-tg-add>${ic('plus')}Add file</button>` : ''}</div><div class="bd"><ol class="tguide">${steps.join('')}</ol></div></div>`;
 }
-function bindTeachGuide(root) { root.querySelectorAll('[data-tr]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('teach-resources', b.dataset.tr), '_blank'); } catch (e) { toast(friendly(e), true); } }); }
+// Admin: add a test / activity / exam (student copy and/or answer key) to this class night's teaching guide.
+function addTeachFile(units) {
+  modal({ title:'Add a teaching file', wide:true, submit:'Upload',
+    body:`${units.length > 1 ? sel('unit','Which lesson tonight', units.map((u, i) => [String(i), u.l + (u.t && u.t !== u.l ? ' · ' + u.t : '')])) : `<input type="hidden" name="unit" value="0"><p class="small muted">Class ${units[0]?.c} · ${esc(units[0]?.l || '')}</p>`}
+      ${inp('title','Title','', 'text','required placeholder="Entrance Sign Exam"')}
+      ${sel('kind','What is it?', [['test','End-of-class test / quiz'],['activity','Class activity'],['exam','Final exam'],['other','Other']], 'test')}
+      <label class="f"><span>Blank copy for students (PDF or photo)</span><input class="i" type="file" name="copy" accept="application/pdf,image/*"></label>
+      <label class="f"><span>Answer key — instructors only (PDF or photo)</span><input class="i" type="file" name="key" accept="application/pdf,image/*"></label>
+      <div class="small muted">Staff only. Students never see these files.</div>`,
+    onSubmit: async (d, f) => { const form = f || document.querySelector('#modal-root form');
+      const u = units[Number(d.unit) || 0]; const copy = form.querySelector('[name=copy]').files[0], key = form.querySelector('[name=key]').files[0];
+      if (!copy && !key) throw new Error('Choose the student copy, the answer key, or both.');
+      const rows = [];
+      for (const [file, isKey] of [[copy, false], [key, true]]) { if (!file) continue;
+        const r = await putFile('teach-resources', `teach/c${String(u.c).padStart(2,'0')}`, file);
+        rows.push({ class_no: u.c, unit_label: u.l, kind: d.kind, title: d.title.trim(), is_key: isKey, file_path: r.path, mime: r.mime || file.type || 'application/pdf', sort: 50 }); }
+      must(await sb.from('teach_resources').insert(rows)); toast('Added to the teaching guide'); route(); } });
+}
+function bindTeachGuide(root) {
+  root.querySelectorAll('[data-tg-add]').forEach(b => b.onclick = () => { try { addTeachFile(JSON.parse(b.closest('[data-tg-units]').dataset.tgUnits)); } catch (e) { toast(friendly(e), true); } });
+  root.querySelectorAll('[data-tr]').forEach(b => b.onclick = async () => { try { window.open(await fileUrl('teach-resources', b.dataset.tr), '_blank'); } catch (e) { toast(friendly(e), true); } }); }
 // Class-night quiz: questions pulled from the bank for that night's Drive Right lessons.
 async function quizModal(units, title) {
   await loadManual();
