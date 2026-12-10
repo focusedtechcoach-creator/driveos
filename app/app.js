@@ -1340,16 +1340,30 @@ PAGES.documents = async (tab = 'students', sub) => {
     const req = REQ_DOCS(); const need = req.length;
     const haveOf = (sid) => new Set(docs.filter(d => d.student_id === sid && req.some(r => r.key === d.doc_key)).map(d => d.doc_key)).size;
     const done = studs.filter(s => haveOf(s.id) >= need).length;
+    // missing paperwork on top (most missing first), complete at the bottom; alphabetical within each
+    studs.sort((a, b) => (haveOf(a.id) - haveOf(b.id)) || (a.last_name||'').localeCompare(b.last_name||'') || (a.first_name||'').localeCompare(b.first_name||''));
     dc.innerHTML = `<div class="row mb">${classSel(isMgr())}<input class="i" id="q" placeholder="Search student…" style="max-width:240px"><span class="sp"></span><span class="small muted">${done} of ${studs.length} complete</span></div>
       <div class="note"><div><b>First night of class:</b> tap a student, then <b>📷 Take photo</b> for each document they hand you. It's saved to that student automatically.</div></div>
       <div class="card"><div class="bd np tw">${studs.length ? `<table class="t stack tbl"><thead><tr><th>Student</th><th>Documents</th><th>Missing</th><th></th></tr></thead><tbody>${studs.map(s => { const have = haveOf(s.id);
         const miss = req.filter(r => !docs.some(d => d.student_id === s.id && d.doc_key === r.key)).map(r => r.label);
         return `<tr data-name="${esc((s.first_name+' '+s.last_name).toLowerCase())}" class="${have>=need?'ac-green':have?'ac-amber':'ac-red'}"><td class="c-who"><a class="b" href="#/student/${s.id}">${esc(s.last_name)}, ${esc(s.first_name)}</a><div class="sub">${townTag(s.city)||'&nbsp;'}</div></td>
           <td class="c-bar" style="min-width:200px">${docBar(have, need)}</td><td class="c-msg small">${miss.length ? esc(miss.join(', ')) : '<span class="st green">All in</span>'}</td>
-          <td class="c-act"><button class="btn sm p" data-sd="${s.id}">${ic('camera')} Documents</button></td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students in this class.</div>'}</div></div>`;
+          <td class="c-act"><div class="row" style="gap:6px;justify-content:flex-end;flex-wrap:nowrap">${miss.length ? `<details class="rmd"><summary class="btn sm">${ic('chat')} Send a text reminder ▾</summary><div class="rmd-menu">${[['student','Send to student'],['parent','Send to parent'],['both','Send to both']].map(([k,l]) => `<button type="button" data-rm="${k}" data-rs="${s.id}">${l}</button>`).join('')}</div></details>` : ''}<button class="btn sm p" data-sd="${s.id}">${ic('camera')} Documents</button></div></td></tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students in this class.</div>'}</div></div>`;
     bindSel();
     dc.querySelector('#q').oninput = (e) => { const v = e.target.value.toLowerCase(); dc.querySelectorAll('tbody tr').forEach(r => r.style.display = !v || r.dataset.name.includes(v) ? '' : 'none'); };
     dc.querySelectorAll('[data-sd]').forEach(b => b.onclick = () => studentDocs(studs.find(s => s.id === b.dataset.sd), () => route()));
+    // the table scrolls sideways (which clips), so the menu is placed against the window, under its button
+    dc.querySelectorAll('details.rmd').forEach(d => d.addEventListener('toggle', () => { if (!d.open) return;
+      dc.querySelectorAll('details.rmd').forEach(o => { if (o !== d) o.open = false; });
+      const r = d.querySelector('summary').getBoundingClientRect(), m = d.querySelector('.rmd-menu');
+      m.style.top = (r.bottom + 4) + 'px'; m.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+      const mh = m.offsetHeight; if (r.bottom + 4 + mh > window.innerHeight - 8) m.style.top = Math.max(8, r.top - 4 - mh) + 'px'; }));
+    if (!window._rmBound) { window._rmBound = true; const shut = () => document.querySelectorAll('details.rmd[open]').forEach(o => o.open = false);
+      window.addEventListener('scroll', shut, { passive:true, capture:true }); document.addEventListener('click', (e) => { if (!e.target.closest('details.rmd')) shut(); }); }
+    dc.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { const d = b.closest('details'); d.open = false; const st = studs.find(x => x.id === b.dataset.rs);
+      const who = { student:'the student', parent:'the parent', both:'the student and parent' }[b.dataset.rm];
+      try { const n = must(await sb.rpc('docs_reminder', { p_student: st.id, p_to: b.dataset.rm }));
+        toast(`Reminder text sent to ${who} for ${st.first_name}${n > 1 ? ` (${n} texts)` : ''}`); } catch (e) { toast(friendly(e), true); } });
     return;
   }
 
