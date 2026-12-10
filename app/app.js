@@ -159,7 +159,7 @@ async function returnToMe() {
   const { error } = await sb.auth.setSession({ access_token: r.access_token, refresh_token: r.refresh_token });
   sessionStorage.removeItem('dos_return');
   if (error) { toast('Please sign in again.', true); await sb.auth.signOut({ scope:'local' }); return; }
-  location.hash = '#/users'; S.counts = {}; await start(); toast('Back to your account');
+  location.hash = '#/settings/users'; S.counts = {}; await start(); toast('Back to your account');
 }
 function changePassword() {
   modal({ title:'Change your password', submit:'Save new password', body:`<p class="small">Signed in as <b id="cpe"></b>. Use at least 8 characters.</p>
@@ -469,7 +469,7 @@ function navItems() {
   if (isMgr()) items.push(['payments','Payments','card'], ['fleet','Fleet','car']);   // teachers (instructor role) never see Payments or Fleet
   const P = [isMgr() ? 'Payroll' : 'My pay', 'dollar'];
   items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar', P], ['staff', isMgr() ? 'Staff' : 'My license', 'badge', P]);
-  if (isMgr()) items.push(['users','Users & log in as','users'], ['settings','Settings','gear']);
+  if (isMgr()) items.push(['settings','Settings','gear']);   // Users & logins (log in as) is a tab inside Settings
   return items;
 }
 const PAGES = {};
@@ -2624,10 +2624,12 @@ PAGES.student = async (id, tab='overview') => {
 };
 
 /* ---------- users & logins ---------- */
-PAGES.users = async () => {
-  const pg = shell('Users & logins', `<a class="btn" href="#/settings">Settings</a>`);
+PAGES.users = async () => { location.replace('#/settings/users' + (location.hash.includes('?') ? '?' + location.hash.split('?')[1] : '')); };   // old address
+async function usersPage() {
+  const shellPg = shell('Settings');
+  shellPg.innerHTML = settingsTabs('users') + '<div id="upg"><div class="empty">Loading logins…</div></div>';
+  const pg = shellPg.querySelector('#upg');
   const params = new URLSearchParams(location.hash.split('?')[1]||'');
-  pg.innerHTML = '<div class="empty">Loading logins…</div>';
   const { users } = await callFn({ action:'list_users' });
   const GROUPS = [['all','All'],['admin','Admin'],['office','Office'],['instructor','Teachers'],['parent','Parents'],['student','Students']].concat(S.profile.role==='developer'?[['developer','Developer']]:[]);
   let role = params.get('r') || 'all', q = '';
@@ -2926,7 +2928,7 @@ function demoCard() {
   return `<div class="card mb payerbox"><div class="hd"><h3>Demo mode</h3><span class="sp"></span><span class="demo" style="margin:0">DEMO</span></div><div class="bd">
     <p>The app is showing a <b>sample school</b> (fictional students, families and teachers) so you can show it off. Everything works the way it will when it's live.</p>
     <ul class="small" style="margin:8px 0 12px 18px;padding:0;line-height:1.6">
-      <li>To see each role, open <a href="#/users">Users</a> and use <b>Log in as</b>: Sarah Cole or Mike Russo (teachers), Ava Brooks (student), Dana Brooks (parent, payments only), Noah Evans (adult who pays for himself), Kelly Morgan (office admin).</li>
+      <li>To see each role, open <a href="#/settings/users">Settings → Users &amp; logins</a> and use <b>Log in as</b>: Sarah Cole or Mike Russo (teachers), Ava Brooks (student), Dana Brooks (parent, payments only), Noah Evans (adult who pays for himself), Kelly Morgan (office admin).</li>
       <li>Texts never go to the sample families. If texting is on, they go only to the demo phone below.</li>
       <li>Card payments use Square's test mode until you switch Square to production.</li></ul>
     <div class="row" style="gap:8px;flex-wrap:wrap"><input class="i" id="demoto" style="max-width:220px" placeholder="Your cell for demo texts" value="${esc(S.settings.demo_text_to||'')}"><button class="btn sm" id="demotosave">Save demo phone</button>
@@ -2996,14 +2998,12 @@ async function squareCard(el) {
   draw();
 }
 
-PAGES.settings = async () => {
+const settingsTabs = (on) => `<div class="tabs mb"><a class="${on==='general'?'on':''}" href="#/settings">School settings</a><a class="${on==='users'?'on':''}" href="#/settings/users">Users &amp; logins</a></div>`;
+PAGES.settings = async (sub) => {
+  if (sub === 'users') return usersPage();
   const pg = shell('Settings'); setTimeout(() => wireDemo(pg), 0);
   const st = S.settings;
-  const profs = must(await sb.from('profiles').select('role, active'));
-  const cnt = (roles) => profs.filter(p => roles.includes(p.role) && p.active).length;
-  pg.innerHTML = demoCard() + (S.profile.role === 'developer' ? '<div id="sqcard"></div>' : '') + `<div class="card mb"><div class="hd"><h3>Users &amp; logins</h3><span class="sp"></span><a class="btn p" href="#/users">${ic('users')}Manage users</a></div>
-    <div class="bd"><div class="grid g4 stats">${[['Admin',['admin']],['Teachers',['instructor']],['Parents',['parent']],['Students',['student']]].map(([l,r]) => `<a class="card stat" href="#/users?r=${r[0]}" style="color:inherit"><div class="l">${l}</div><div class="v">${cnt(r)}</div><div class="s">active logins</div></a>`).join('')}</div>
-    <p class="small muted" style="margin:12px 0 0">Admin holds the master key: edit any login, reset passwords, turn logins on/off and log in as any user to see exactly what they see. Every action is recorded.</p></div></div>
+  pg.innerHTML = settingsTabs('general') + demoCard() + (S.profile.role === 'developer' ? '<div id="sqcard"></div>' : '') + `
     <div class="grid g2"><div class="card"><div class="hd"><h3>School policies</h3></div><div class="bd"><form id="sf">
       ${inp('forfeit_fee','Forfeit fee ($, flat per drive) — no-show or cancel within 24 hrs', st.forfeit_fee??130, 'number')}
       ${inp('private_drive_rate','Private drive rate per hour ($)', st.private_drive_rate??150, 'number')}
