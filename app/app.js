@@ -3338,8 +3338,8 @@ function signedCard(s, saved) {
     ${row('School contract', !!s.contract_signed, '', copy('contract'))}
   </div></div>`;
 }
-function bindSigned(root) { const b = root.querySelector('[data-pol]'); if (b) b.onclick = () => modal({ title:'Electronic device policy', submit:'Close',
-  body:`<div style="white-space:pre-wrap">${esc(String(S.settings.device_policy_text || ''))}</div>`, onSubmit: () => {} }); }
+function bindSigned(root) { const b = root.querySelector('[data-pol]'); if (b) b.onclick = () => modal({ title:'Electronic device policy',
+  body:`<div style="white-space:pre-wrap">${esc(String(S.settings.device_policy_text || ''))}</div>` }); }
 // Parent logins: read-only legal documents + their student's saved and signed documents. Nothing else.
 async function parentDocuments() {
   const pg = portalShell('Documents'); const s = S.curStudent;
