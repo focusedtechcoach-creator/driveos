@@ -9,6 +9,8 @@
 --  * The NH Driver's Manual document is archived (not deleted) from School documents.
 select set_config('app.seeding', 'on', true);
 
+alter table question_bank drop constraint if exists question_bank_source_check;
+alter table question_bank add constraint question_bank_source_check check (source in ('drive_right', 'manual_s12', 'custom'));
 delete from unit_manual_refs;
 delete from question_bank where section_id is not null;
 alter table manual_sections disable trigger trg_no_delete;
