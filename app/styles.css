@@ -705,3 +705,10 @@ details.rmd > summary::-webkit-details-marker { display: none; }
 .rmd-menu { position: fixed; z-index: 60; min-width: 170px; background: #fff; border: 1px solid #e3e6ee; border-radius: 10px; box-shadow: 0 8px 24px rgba(20,30,60,.14); padding: 4px; display: flex; flex-direction: column; }
 .rmd-menu button { text-align: left; background: none; border: 0; padding: 9px 12px; border-radius: 7px; font: inherit; cursor: pointer; white-space: nowrap; }
 .rmd-menu button:hover { background: #f1f4fb; }
+
+/* Team messages */
+.im-who.me{align-self:flex-end;margin:6px 12px 0 0}
+.tm-badge:empty{display:none}
+[data-team] .tabn{margin-left:6px}
+.tm-prev .im-thread{display:flex;flex-direction:column;overflow:auto;padding:4px 0 0}
+.tm-prev .hd .tabn{margin-left:8px}

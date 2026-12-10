@@ -508,7 +508,8 @@ function shell(title, actions='') {
 async function route() {
   if (!S.profile) return;
   const [page, ...args] = (location.hash.slice(2).split('?')[0] || defPage()).split('/');
-  if (page === 'requests' && isStaff()) { location.hash = '#/messages'; return; }
+  if (page === 'requests' && isStaff()) { location.hash = '#/messages/requests'; return; }
+  if (page === 'team' && isStaff()) { location.replace('#/today'); setTimeout(openTeam, 300); return; }
   if (page === 'records' && !args.length && isStaff()) { location.hash = '#/documents/records'; return; }
   const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions','study'] : []).concat(isMgr() ? ['users','fleet','texts','import','records'] : []);
   const fn = PAGES[allowed.includes(page) ? page : defPage()];
@@ -521,6 +522,7 @@ async function refreshCounts() {
   if (!isStaff()) return;
   const { count } = await sb.from('drive_requests').select('*', { count:'exact', head:true }).eq('status','open').is('handled_by', null);
   setCount('messages', count);
+  refreshTeam();
   if (isAdminRole()) { try { const due = must(await sb.rpc('dsmv99_due')); setCount('documents', due.length); } catch (e) {} }
 }
 
@@ -843,7 +845,89 @@ const sessRow = (s, showDate) => `<div class="drv teach" onclick="location.hash=
     <div class="act"><span class="btn sm p">${s.date === localDate() ? 'Start class' : 'Open'}</span></div></div>`;
 
 const grouped = (ls) => { let last = ''; return ls.map(l => { const d = fmtDs(l.starts_at); const h = d !== last ? `<div class="day">${d}</div>` : ''; last = d; return h + driveRow(l); }).join(''); };
+/* ---------------- Team messages: one internal chat for all staff ---------------- */
+// iPhone-style chat (mine on the right in blue, others on the left in grey, each sender's name shown).
+// "Team Message" buttons open it and mark everything read. Devices that turn notifications on get a
+// push notification for every new team message (send-push edge function).
+const teamBadge = () => S.counts.team ? `<span class="tabn red tm-badge">${S.counts.team}</span>` : '<span class="tm-badge"></span>';
+function paintTeamBadges() { document.querySelectorAll('.tm-badge').forEach(b => { const n = S.counts.team || 0; b.textContent = n || ''; b.className = n ? 'tabn red tm-badge' : 'tm-badge'; }); }
+async function refreshTeam() { if (!isStaff()) return; try { S.counts.team = must(await sb.rpc('team_unread')) || 0; } catch (e) { S.counts.team = 0; } paintTeamBadges(); }
+const teamBtn = (id = 'tmb', cls = 'btn') => `<button type="button" class="${cls}" id="${id}" data-team>${ic('chat')}<span>Team Message</span>${teamBadge()}</button>`;
+function bindTeamButtons(root = document) { root.querySelectorAll('[data-team]').forEach(b => b.onclick = (e) => { e.preventDefault(); openTeam(); }); }
+function teamBubbles(msgs) {
+  return msgs.map((m, k) => { const mine = m.sender_id === S.profile.id, prev = msgs[k-1], next = msgs[k+1];
+    const gap = !prev || (new Date(m.created_at) - new Date(prev.created_at)) > 3600000;
+    const first = gap || prev.sender_id !== m.sender_id, last = !next || next.sender_id !== m.sender_id || (new Date(next.created_at) - new Date(m.created_at)) > 3600000;
+    const p = S.staffMap?.[m.sender_id]; const who = mine ? 'You' : `${p?.full_name || 'Staff'}${p ? ' · ' + (ROLE_LABEL[p.role] || '') : ''}`;
+    return `${gap ? `<div class="im-time">${fmtDT(m.created_at)}</div>` : ''}${first ? `<div class="im-who ${mine ? 'me' : ''}">${esc(who)}</div>` : ''}<div class="im ${mine ? 'me' : 'them'} ${last ? 'tail' : ''}" title="${esc(fmtDT(m.created_at))}">${esc(m.body)}</div>`; }).join('');
+}
+async function loadTeam(limit = 200) { const rows = must(await sb.from('team_messages').select('id,sender_id,body,created_at').order('created_at', { ascending:false }).limit(limit)); return rows.reverse(); }
+let teamTimer = null;
+async function openTeam() {
+  if (!isStaff()) return;
+  try { await sb.rpc('team_mark_read'); } catch (e) {}
+  S.counts.team = 0; paintTeamBadges();
+  const m = modal({ title:'Team messages', wide:true, body:`<div class="small muted mb">Everyone on staff sees this chat.</div><div id="tnote"></div>
+    <div class="card im-card"><div class="thread im-thread" id="tth"><div class="empty">Loading…</div></div>
+    <div class="composer im-compose"><textarea class="i" id="tmb-in" rows="1" placeholder="Message the team" data-nd></textarea><button type="button" class="btn p" id="tms" aria-label="Send">${ic('send')}</button></div></div>` });
+  const f = m?.form || document.querySelector('#modal-root form'); const th = f.querySelector('#tth'), inp = f.querySelector('#tmb-in');
+  let shown = '';
+  const draw = async () => { if (!document.body.contains(th)) { clearInterval(teamTimer); return; }
+    const msgs = await loadTeam(); const key = msgs.map(x => x.id).join();
+    if (key === shown) return; shown = key; const atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 60 || !th.dataset.drawn;
+    th.innerHTML = msgs.length ? teamBubbles(msgs) : '<div class="empty">No team messages yet. Say hi to everyone!</div>'; th.dataset.drawn = '1';
+    if (atBottom) th.scrollTop = th.scrollHeight;
+    try { await sb.rpc('team_mark_read'); } catch (e) {} };
+  await draw(); clearInterval(teamTimer); teamTimer = setInterval(draw, 8000);
+  pushNote(f.querySelector('#tnote'));
+  const send = async () => { const body = inp.value.trim(); if (!body) return; inp.value = ''; inp.style.height = '';
+    try { must(await sb.from('team_messages').insert({ body, sender_id: S.profile.id })); shown = ''; await draw(); th.scrollTop = th.scrollHeight; } catch (e) { inp.value = body; toast(friendly(e), true); } };
+  f.querySelector('#tms').onclick = send;
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+  inp.addEventListener('input', () => { inp.style.height = 'auto'; inp.style.height = Math.min(inp.scrollHeight, 140) + 'px'; });
+  setTimeout(() => inp.focus(), 50);
+}
+// Today: a short preview of the latest team messages (reading the preview doesn't mark them read)
+async function teamPreviewCard() {
+  let msgs = []; try { msgs = await loadTeam(6); } catch (e) {}
+  return `<div class="card mb tm-prev"><div class="hd"><h3>Team messages</h3>${teamBadge()}<span class="sp"></span>${teamBtn('tmb2', 'btn sm p')}</div>
+    <div class="bd"><div class="thread im-thread" style="max-height:300px">${msgs.length ? teamBubbles(msgs) : '<div class="empty">No team messages yet.</div>'}</div></div></div>`;
+}
+
+/* ---- notifications on this device (Web Push; the app must be installed to the Home Screen on iPhone) ---- */
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64ToU8 = (s) => { const p = '='.repeat((4 - s.length % 4) % 4); const r = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)); };
+async function swReg() { if (!('serviceWorker' in navigator)) return null; try { return await navigator.serviceWorker.register('/sw.js', { scope: '/' }); } catch (e) { return null; } }
+async function pushState() { if (!pushSupported()) return 'unsupported'; if (Notification.permission === 'denied') return 'denied';
+  const reg = await navigator.serviceWorker.getRegistration('/'); const sub = reg && await reg.pushManager.getSubscription(); return sub && Notification.permission === 'granted' ? 'on' : 'off'; }
+async function turnOnPush() {
+  const reg = await swReg(); if (!reg) throw new Error('This browser can\'t show notifications.');
+  const perm = await Notification.requestPermission(); if (perm !== 'granted') throw new Error('Notifications were not allowed. You can allow them in this device\'s settings.');
+  const key = S.settings.vapid_public_key; if (!key) throw new Error('Notifications aren\'t set up yet. Try again in a minute.');
+  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToU8(key) }); const j = sub.toJSON();
+  must(await sb.from('push_subscriptions').upsert({ profile_id: S.profile.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, user_agent: navigator.userAgent.slice(0, 200) }, { onConflict: 'endpoint' }));
+}
+async function pushNote(el) {
+  if (!el) return; const st = await pushState(); const ios = /iPhone|iPad/.test(navigator.userAgent), standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (st === 'on') { el.innerHTML = ''; return; }
+  el.innerHTML = st === 'unsupported' ? (ios && !standalone ? `<div class="alert small mb"><span>To get notifications on this iPhone, tap <b>Share → Add to Home Screen</b>, open the app from your Home Screen, then turn them on here.</span></div>` : '')
+    : st === 'denied' ? `<div class="alert small mb"><span>Notifications are blocked for this app on this device. Allow them in the browser or phone settings to get team messages.</span></div>`
+    : `<div class="alert blue small mb row" style="gap:8px"><span style="flex:1">Get a notification on this device when the team sends a message.</span><button type="button" class="btn sm p" id="pon">Turn on notifications</button></div>`;
+  const b = el.querySelector('#pon'); if (b) b.onclick = async () => { b.disabled = true; try { await turnOnPush(); toast('Notifications are on for this device'); el.innerHTML = ''; } catch (e) { toast(friendly(e), true); b.disabled = false; } };
+}
+swReg();   // notifications need the service worker registered on every load
+setInterval(() => { if (S.profile && isStaff() && !document.hidden) refreshTeam(); }, 60000);   // badge stays current while the app is open
+// new team message while the app is open (from the service worker) → update badges right away
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'team') refreshTeam(); });
+
 PAGES.today = async () => {
+  await todayMain();
+  if (!isStaff()) return;
+  const nd = document.getElementById('nd'); if (nd) nd.insertAdjacentHTML('beforebegin', teamBtn('tmb', 'btn'));
+  const pg = document.getElementById('pg'); if (pg) pg.insertAdjacentHTML('afterbegin', await teamPreviewCard());
+  bindTeamButtons(); refreshTeam();
+};
+async function todayMain() {
   const pg = shell('Today', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
   document.getElementById('nd').onclick = () => lessonForm();
   await loadOutline();
@@ -870,7 +954,7 @@ PAGES.today = async () => {
         <div class="inf"><div class="b">${dayOne ? 'Day one' : 'Class ' + (s.class_no||'?')} · ${fmtTime(s.start_time)}</div><div class="small muted">${esc(s.classes?.locations?.name||'')} · ${esc(dayOne ? 'Onboard your students' : classChapters(s.class_no, s.class_id))}</div></div>
         <span class="btn p">${dayOne ? 'Start onboarding' : 'Start class'}</span></a>`; };
     pg.innerHTML = `${licenseHtml(alerts)}${myToday.map(classCard).join('')}
-      ${openReq.count ? `<a class="pill-link mb" href="#/messages">${ic('inbox')}<span>${openReq.count} drive request${openReq.count > 1 ? 's' : ''} waiting</span><span class="sp"></span>›</a>` : ''}
+      ${openReq.count ? `<a class="pill-link mb" href="#/messages/requests">${ic('inbox')}<span>${openReq.count} drive request${openReq.count > 1 ? 's' : ''} waiting</span><span class="sp"></span>›</a>` : ''}
       ${toLog.length ? `<div class="card mb"><div class="hd"><h3>To log</h3><span class="badge amber">${toLog.length}</span></div><div class="bd np tw">${driveTable(toLog.slice(0, 5))}</div></div>` : ''}
       <div class="card mb"><div class="hd"><h3>My drives today</h3></div><div class="bd np tw">${driveTable(lessons, [], { dayLabel:false, empty:'No drives today.' })}</div></div>
       ${nextCls ? `<a class="pill-link" href="#/class/${nextCls.class_id}/${nextCls.classes?.onboarded_at ? 'teach/' + nextCls.id : 'dayone'}">${ic('book')}<span>Next class: ${fmtDs(nextCls.date)} · ${nextCls.classes?.onboarded_at ? 'Class ' + (nextCls.class_no||'?') : 'Day one'} · ${esc(nextCls.classes?.code||'')}</span><span class="sp"></span>›</a>` : ''}`;
@@ -879,7 +963,7 @@ PAGES.today = async () => {
   pg.innerHTML = `${licenseHtml(alerts)}
     <div class="grid g4 stats mb">
       <a class="card stat" href="#/schedule"><div class="l">${isInstr()?'My drives today':'Drives today'}</div><div class="v">${lessons.length}</div><div class="s">${hrs(lessons.reduce((a,l)=>a+durMin(l.starts_at,l.ends_at),0))} behind the wheel</div></a>
-      <a class="card stat" href="#/messages"><div class="l">Drive requests waiting</div><div class="v" style="color:${openReq.count?'var(--red)':'inherit'}">${openReq.count||0}</div><div class="s">Open the inbox →</div></a>
+      <a class="card stat" href="#/messages/requests"><div class="l">Drive requests waiting</div><div class="v" style="color:${openReq.count?'var(--red)':'inherit'}">${openReq.count||0}</div><div class="s">Open the inbox →</div></a>
       <div class="card stat"><div class="l">${isInstr()?'I teach today':'Classes today'}</div><div class="v">${todaySess.length}</div><div class="s">${todaySess.map(s=>'Class '+s.class_no).join(', ')||'None'}</div></div>
       <a class="card stat" href="#/students?need=1"><div class="l">Students who need drives</div><div class="v">→</div><div class="s">Find students near you</div></a>
     </div>
@@ -888,7 +972,7 @@ PAGES.today = async () => {
     <div class="card"><div class="hd"><h3>${isInstr()?'My next classes to teach':'Classes this week'}</h3></div><div class="bd np tw">${driveTable([], (isInstr() ? myWeek : sessions.filter(s => s.date > today).slice(0,8)), { empty:'No classes coming up.' })}</div></div>`;
   const sa = pg.querySelector('#shall'); if (sa) sa.onclick = () => { pg.querySelector('#nl').innerHTML = driveTable(needLog); sa.remove(); bindDrives(pg.querySelector('#nl'), needLog); };
   bindDrives(pg, lessons.concat(needLog));
-};
+}
 
 
 /* ---------- spreadsheet-style drive table (used on Schedule, Today, Student) ---------- */
@@ -2798,12 +2882,12 @@ async function threadView(el, key, note) {
 }
 PAGES.messages = async (kind, other) => {
   if (!isStaff()) return portalMessages();
-  const pg = shell('Inbox', `<button class="btn" id="nm">${ic('plus')}<span class="hide-m">Message staff</span></button>`);
-  document.getElementById('nm').onclick = () => modal({ title:'Message a staff member', body: sel('to','To', S.staff.filter(p=>p.active && p.id!==S.profile.id).map(p=>[p.id, `${p.full_name} (${ROLE_LABEL[p.role]})`])), submit:'Open', onSubmit: (d) => { location.hash = `#/messages/dm/${d.to}`; } });
+  const pg = shell('Inbox', teamBtn('nm', 'btn p')); bindTeamButtons(document.querySelector('.shell') || document);
   if (kind === 'dm' && other) { let nm = S.staffMap[other]?.full_name; if (!nm) { try { nm = must(await sb.rpc('sender_names', { ids:[other] }))[0]?.full_name; } catch (e) {} }
     pg.innerHTML = `<p><a href="#/messages/chat">← Back to inbox</a></p><h3 style="margin:0 0 10px">${esc(nm || 'Staff member')}</h3><div id="tv"></div>`; return threadView(pg.querySelector('#tv'), { recipient_id: other }, 'Staff-only conversation.'); }
-  const tab = kind === 'chat' ? 'chat' : 'req';
-  pg.innerHTML = `<div class="tabs"><a href="#/messages" class="${tab==='req'?'on':''}">Drive requests${S.counts.messages?` <span class="tabn">${S.counts.messages}</span>`:''}</a><a href="#/messages/chat" class="${tab==='chat'?'on':''}">Messages</a></div><div id="ib"></div>`;
+  // Messages first (opens by default), Drive requests to the right with its count
+  const tab = kind === 'requests' ? 'req' : 'chat';
+  pg.innerHTML = `<div class="tabs"><a href="#/messages" class="${tab==='chat'?'on':''}">Messages</a><a href="#/messages/requests" class="${tab==='req'?'on':''}">Drive requests${S.counts.messages?` <span class="tabn">${S.counts.messages}</span>`:''}</a></div><div id="ib"></div>`;
   const el = pg.querySelector('#ib');
   if (tab === 'req') return requestsView(el);
   await loadForf();
@@ -2813,8 +2897,11 @@ PAGES.messages = async (kind, other) => {
   const unknown = [...threads.keys()].filter(k => k.startsWith('d:') && !S.staffMap[k.slice(2)]).map(k => k.slice(2));
   const extra = unknown.length ? Object.fromEntries(must(await sb.rpc('sender_names', { ids: unknown })).map(r => [r.id, r.full_name])) : {};
   const dmName = (id) => S.staffMap[id]?.full_name || extra[id] || 'Staff member';
-  el.innerHTML = `<div class="card"><div class="bd np">${threads.size ? [...threads.entries()].map(([k,m]) => { const isS = k.startsWith('s:'); const who = isS ? sname(m.students) : dmName(k.slice(2));
-    return `<a class="mrow" href="${isS?`#/student/${m.student_id}/messages`:`#/messages/dm/${k.slice(2)}`}"><div class="avatar" style="background:${isS?'var(--blue)':'var(--ink2)'}">${initials(who)}</div><div class="inf"><div class="row" style="gap:6px"><b>${esc(who)}</b>${isS?townTag(m.students?.city):'<span class="badge">Staff</span>'}${isS && S.forf?.[m.student_id] ? `<span class="st red">Forfeit unpaid ${money(S.forf[m.student_id])}</span>`:''}<span class="sp"></span><span class="small muted">${fmtDs(m.created_at)}</span></div><div class="small muted ell">${esc(m.body)}</div></div></a>`; }).join('') : '<div class="empty">No messages yet.</div>'}</div></div>`;
+  let lastTeam = null; try { lastTeam = (await loadTeam(1))[0] || null; } catch (e) {}
+  const teamRow = `<a class="mrow" href="javascript:void 0" data-team><div class="avatar" style="background:#0a84ff">${ic('users')}</div><div class="inf"><div class="row" style="gap:6px"><b>Team messages</b><span class="badge blue">All staff</span>${teamBadge()}${lastTeam ? `<span class="small muted">${fmtDs(lastTeam.created_at)}</span>` : ''}</div><div class="small muted">${lastTeam ? esc((lastTeam.sender_id === S.profile.id ? 'You' : (S.staffMap?.[lastTeam.sender_id]?.full_name || 'Staff')) + ': ' + lastTeam.body.slice(0, 120)) : 'Message everyone on staff'}</div></div></a>`;
+  el.innerHTML = `<div class="card"><div class="bd np">${teamRow}${threads.size ? [...threads.entries()].map(([k,m]) => { const isS = k.startsWith('s:'); const who = isS ? sname(m.students) : dmName(k.slice(2));
+    return `<a class="mrow" href="${isS?`#/student/${m.student_id}/messages`:`#/messages/dm/${k.slice(2)}`}"><div class="avatar" style="background:${isS?'var(--blue)':'var(--ink2)'}">${initials(who)}</div><div class="inf"><div class="row" style="gap:6px"><b>${esc(who)}</b>${isS?townTag(m.students?.city):'<span class="badge">Staff</span>'}${isS && S.forf?.[m.student_id] ? `<span class="st red">Forfeit unpaid ${money(S.forf[m.student_id])}</span>`:''}<span class="sp"></span><span class="small muted">${fmtDs(m.created_at)}</span></div><div class="small muted ell">${esc(m.body)}</div></div></a>`; }).join('') : ''}</div></div>`;
+  bindTeamButtons(el);
 };
 
 /* ---------- fleet ---------- */
