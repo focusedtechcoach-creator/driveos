@@ -522,7 +522,7 @@ async function refreshCounts() {
   if (!isStaff()) return;
   const { count } = await sb.from('drive_requests').select('*', { count:'exact', head:true }).eq('status','open').is('handled_by', null);
   setCount('messages', count);
-  try { const due = must(await sb.rpc('dsmv99_due')); setCount('documents', due.length); } catch (e) {}
+  if (isAdminRole()) { try { const due = must(await sb.rpc('dsmv99_due')); setCount('documents', due.length); } catch (e) {} }
 }
 
 /* ---------------- easy-read + town tags ---------------- */
@@ -1308,9 +1308,11 @@ const docBar = (have, need) => { const p = need ? Math.round(have / need * 100) 
 
 PAGES.documents = async (tab = 'students', sub) => {
   if (!isStaff()) return portalDocuments();
-  if (!['students','classroom','school','enrollee','state','green'].concat(isAdminRole() ? ['records'] : []).includes(tab)) tab = 'students';
+  // state paperwork (DSMV 99 enrollee report, DSMV 111 monthly report, DSMV 210 green cards, state records): Admin only
+  const STATE_TABS = [['enrollee','Enrollee report'],['state','Monthly report'],['green','Green cards'],['records','State records']];
+  if (!['students','classroom','school'].concat(isAdminRole() ? STATE_TABS.map(t => t[0]) : []).includes(tab)) tab = 'students';
   const pg = shell('Documents');
-  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents'],['enrollee','Enrollee report'],['state','Monthly report'],['green','Green cards']].concat(isAdminRole() ? [['records','State records']] : []);
+  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents']].concat(isAdminRole() ? STATE_TABS : []);
   const due99 = S.counts.documents || 0;
   pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}${k==='enrollee' && due99 ? ` <span class="tabn red">${due99}</span>` : ''}</a>`).join('')}</div><div id="dc"></div>`;
   const dc = pg.querySelector('#dc');
@@ -2363,10 +2365,10 @@ PAGES.class = async (id, tab, sub, step) => {
     ct.innerHTML = `<div class="grid g2"><div class="card"><div class="hd"><h3>DSMV 99 — Enrollee Report</h3></div><div class="bd">
         <p class="small">Must be typed and submitted to the DMV <b>before the 3rd class meeting</b> (Saf-C 3110.18).${third?` 3rd meeting: <b>${fmtDs(third.date)}</b>.`:''}</p>
         <p>${c.dsmv99_sent_at ? `<span class="badge green">Sent ${fmtD(c.dsmv99_sent_at)}</span>` : (third && daysUntil(third.date) <= 3 ? '<span class="badge red">Due now</span>' : '<span class="badge amber">Not sent</span>')}</p>
-        <div class="row"><button class="btn sm" id="p99">Print DSMV 99</button>${isMgr() && !c.dsmv99_sent_at ? '<button class="btn sm p" id="m99">Mark as sent</button>':''}</div></div></div>
+        ${isAdminRole() ? `<div class="row"><button class="btn sm" id="p99">Print DSMV 99</button>${!c.dsmv99_sent_at ? '<button class="btn sm p" id="m99">Mark as sent</button>':''}</div>` : '<div class="small muted">Admin prints and sends state forms.</div>'}</div></div>
       <div class="card"><div class="hd"><h3>Enrollment rules</h3></div><div class="bd small">
         <p>• No enrollment after the course starts (Saf-C 3110.09).</p><p>• Students must be 15 yrs 9 mos by the first class, or turn 16 by the last (Saf-C 3110.01).</p><p>• A student who doesn't finish may resume within 6 months of their last class (Saf-C 3110.08(c)).</p></div></div></div>`;
-    ct.querySelector('#p99').onclick = () => { location.hash = `#/documents/state/${id}`; };
+    const p99 = ct.querySelector('#p99'); if (p99) p99.onclick = () => { location.hash = `#/documents/enrollee/${id}`; };
     const m99 = ct.querySelector('#m99'); if (m99) m99.onclick = async () => { must(await sb.rpc('set_dsmv99_sent', { p_class: id, p_sent: true })); toast('Marked as sent'); refreshCounts(); route(); };
   }
 };
@@ -2485,11 +2487,12 @@ PAGES.student = async (id, tab='overview') => {
     const waitDocs = (S.docWait||{})[id] || [];
     const [marks, forf] = await Promise.all([ sb.from('chapter_marks').select('*').eq('student_id', id).then(must),
       sb.from('lessons').select('id,starts_at,ends_at,cancel_reason,instructor_id').eq('student_id', id).eq('status','forfeit').order('starts_at', { ascending:false }).then(must) ]);
+    const pwCard = await paperworkCard(s);
     el.innerHTML = `${waitDocs.length ? `<div class="row mb" style="align-items:flex-start;gap:10px">${docBubble(waitDocs)}<span class="small muted" style="flex:1">${esc(s.first_name)} can keep taking classes and drives, but can't get the green card until these are in.</span>${isStaff()?`<button class="btn sm p" onclick="scanDocs('${s.id}')">${ic('camera')}Scan</button>`:''}</div>` : ''}<div class="grid g3 mb">
       ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Classroom</div><div class="v">${hrs(prog.classroom_min)}<span class="small muted"> / 30h</span></div>${bar(prog.classroom_min,1800)}</div>`:''}
       <div class="card stat"><div class="l">Behind the wheel</div><div class="v">${hrs(prog.btw_min)}${s.kind==='driver_ed'?'<span class="small muted"> / 10h</span>':''}</div>${s.kind==='driver_ed'?bar(prog.btw_min,600):''}<div class="s">${prog.first_drive?`First drive ${fmtD(prog.first_drive)} · earliest finish ${fmtD(addDays(prog.first_drive,35))}`:'No drives yet'}</div></div>
       ${s.kind==='driver_ed'?`<div class="card stat"><div class="l">Observation</div><div class="v">${hrs(prog.obs_min)}<span class="small muted"> / 6h</span></div>${bar(prog.obs_min,360)}</div>`:''}</div>
-      ${prog.chapters_absent ? `<div class="alert ${prog.essays_missing?'red':''}"><span>Missed ${prog.chapters_absent} chapter${prog.chapters_absent>1?'s':''} · ${prog.essays_missing ? `<b>${prog.essays_missing} essay${prog.essays_missing>1?'s':''} still due</b> — the course can't be completed until every essay is in.` : 'all make-up essays received.'} NH allows at most 4 hours (2 classes) of absence.</span></div>`:''}
+      ${pwCard}${prog.chapters_absent ? `<div class="alert ${prog.essays_missing?'red':''}"><span>Missed ${prog.chapters_absent} chapter${prog.chapters_absent>1?'s':''} · ${prog.essays_missing ? `<b>${prog.essays_missing} essay${prog.essays_missing>1?'s':''} still due</b> — the course can't be completed until every essay is in.` : 'all make-up essays received.'} NH allows at most 4 hours (2 classes) of absence.</span></div>`:''}
       ${prog.btw_week_3h_count > 1 ? `<div class="alert red">This student has ${prog.btw_week_3h_count} weeks with 3+ drive hours — NH allows that only once (Saf-C 3110.06(d)).</div>`:''}
       <div class="grid g2"><div class="card"><div class="hd"><h3>Contact</h3></div><div class="bd small">
         <p><b>Student:</b> ${esc(s.phone||'—')} · ${esc(s.email||'—')}<br><b>DOB:</b> ${fmtD(s.dob)} · <b>School:</b> ${esc(s.high_school||'—')}<br><b>Address:</b> ${esc([s.address,s.city].filter(Boolean).join(', ')||'—')}</p>
@@ -3438,6 +3441,18 @@ function bindSchoolDocs(root, docs) {
   root.querySelectorAll('[data-sop]').forEach(b => b.onclick = async () => { const d = docs.find(x => x.id === b.dataset.sop);
     try { window.open(d.url ? d.url : await fileUrl('school-docs', d.file_path), '_blank'); } catch (e) { toast(friendly(e), true); } });
 }
+// Paperwork checklist (everyone: staff, student, parent): what's been submitted and what's still needed, from student_paperwork()
+async function paperworkCard(st) {
+  if (!st || st.kind !== 'driver_ed') return '';
+  let rows = []; try { rows = must(await sb.rpc('student_paperwork', { p_student: st.id })); } catch (e) { return ''; }
+  if (!rows.length) return '';
+  const done = rows.filter(r => r.status === 'submitted').length, need = rows.filter(r => r.status === 'needed').length;
+  const tag = { submitted:'<span class="badge green">Submitted</span>', needed:'<span class="badge red">Still needed</span>', not_due:'<span class="badge">Not due yet</span>' };
+  const mark = { submitted:'<b class="green">✓</b>', needed:'<b class="red">○</b>', not_due:'<b class="muted">○</b>' };
+  return `<div class="card mb"><div class="hd"><h3>${esc(st.first_name)}'s paperwork</h3><span class="sp"></span><span class="badge ${need ? 'red' : 'green'}">${done} of ${rows.length} submitted</span></div><div class="bd np"><table class="t"><tbody>
+    ${rows.map(r => `<tr><td style="width:24px">${mark[r.status] || ''}</td><td>${esc(r.label)}</td><td style="text-align:right">${tag[r.status] || ''}</td></tr>`).join('')}</tbody></table>
+    ${need ? `<div class="small muted" style="padding:10px 16px">Bring anything still needed to the classroom instructor.</div>` : ''}</div></div>`;
+}
 // Everything the student or parent signed, read-only: e-signed device policy (name + time), school policies and contract
 // (with the signed copy the instructor saved, when there is one).
 function signedCard(s, saved) {
@@ -3463,7 +3478,7 @@ async function parentDocuments() {
   const signedKeys = ['policy','contract','device_policy'];
   const files = saved.filter(d => !signedKeys.includes(d.doc_key));
   pg.innerHTML = `<p class="muted mb">Legal documents and ${s ? esc(s.first_name) + "'s" : 'your student\'s'} saved paperwork. Tap <b>Open</b> to view, print or download.</p>
-    ${s && s.kind === 'driver_ed' ? `<div class="mb">${docBubble(miss, true)}</div>` : ''}
+    ${await paperworkCard(s)}
     ${s ? signedCard(s, saved) : ''}
     <div class="card mb"><div class="hd"><h3>${s ? esc(s.first_name) + "'s documents on file" : 'Documents on file'}</h3></div><div class="bd np">
       ${files.length ? files.map(d => `<button class="li-btn" data-sv="${esc(d.file_path)}">${ic('file')}<span>${esc(d.label || 'Document')}</span><span class="sp"></span><span class="small muted">${fmtDs(String(d.uploaded_at).slice(0,10))}</span></button>`).join('') : '<div class="empty">No documents on file yet. Your instructor saves them at the first class.</div>'}</div></div>
@@ -3483,7 +3498,7 @@ async function portalDocuments() {
   const withPhone = staff.filter(t => t.phone);
   let miss = []; if (isStu && s.kind === 'driver_ed') { try { miss = (must(await sb.rpc('my_missing_docs')).find(x => x.student_id === s.id) || {}).missing || []; } catch (e) {} }
   pg.innerHTML = `<p class="muted mb">Forms, guides and study help for driver's ed. Tap <b>Open</b> to view, print or download.</p>
-    ${isStu && s.kind === 'driver_ed' ? `<div class="mb">${docBubble(miss, true)}</div>` : ''}
+    ${isStu ? await paperworkCard(s) : ''}
     ${handouts.length ? `<div class="card mb"><div class="hd"><h3>From your class</h3></div><div class="bd np">${handouts.map(h => `<button class="li-btn" data-ho="${esc(h.file_path)}">${ic('file')}<span>${esc(h.title)}</span></button>`).join('')}</div></div>` : ''}
     ${docs.length ? schoolDocList(docs, false) : '<div class="card mb"><div class="empty">No documents yet.</div></div>'}
     ${withPhone.length ? `<details class="card mb"><summary class="hd"><h3>Instructor phone numbers</h3></summary><div class="bd"><div class="note"><div><b>For students only — not parents.</b><div class="small">Text your own instructor directly. Please don't put all instructors in a group text.</div></div></div>

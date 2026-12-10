@@ -10,7 +10,7 @@ One codebase, **one Supabase project per school**. Everything school-specific (n
 |---|---|
 | Admin | Everything, and also teaches — opens on the teacher view |
 | Office | Everything — opens on the office dashboard |
-| Teacher | Day-one onboarding, drives for any student with any instructor, attendance, grades, state forms, recording cash/Venmo/check. Sees own classes first, can open others |
+| Teacher | Day-one onboarding, drives for any student with any instructor, attendance, grades, recording cash/Venmo/check. Sees own classes first, can open others. No state forms |
 | Student | Schedules and cancels their own drives, messages |
 | Parent | Payments only |
 
@@ -61,6 +61,8 @@ A new school starts in **demo mode** (`settings.demo_mode = true`), so the app c
 - Students see a **Reading due dates** list (class #, chapters, due date) on their home screen, and teachers see what to assign for the next class on class night.
 
 ## Records
+
+- State paperwork — DSMV 99, DSMV 111, DSMV 210 green cards and the State records tab — is Admin/Developer only (0035, `is_state_admin()`). Everyone (staff, student, parent) sees each student's paperwork checklist (`student_paperwork()`).
 
 - Graduated students' records lock when the green card is issued. An Admin can open a 30-minute correction window with a written reason; it is logged.
 - Records and files can't be deleted for 5 years (NH Saf-C 3114.05).
