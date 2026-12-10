@@ -2464,30 +2464,41 @@ PAGES.students = async () => {
   const pg = shell('Students', isMgr() ? `<button class="btn p" id="ns">${ic('plus')}<span class="hide-m">New student</span></button>` : '');
   if (isMgr()) document.getElementById('ns').onclick = () => studentForm();
   const params = new URLSearchParams(location.hash.split('?')[1]||'');
-  const [students, prog, classes] = await Promise.all([ sb.from('students').select('*, classes(code,instructor_id)').order('last_name').then(must), progressMap(), sb.from('classes').select('id,code').neq('status','completed').order('start_date').then(must) ]);
+  const [students, prog, classes] = await Promise.all([ sb.from('students').select('*, classes(code,instructor_id,location_id)').order('last_name').then(must), progressMap(), sb.from('classes').select('id,code').neq('status','completed').order('start_date').then(must) ]);
   pg.innerHTML = `<div class="row mb"><div class="search" style="flex:1;min-width:220px">${ic('search')}<input class="i" id="q" placeholder="Search by name, phone, parent, class…"></div>
     <select class="i" id="fc" style="width:auto"><option value="">All classes</option><option value="_p">Private drivers</option>${classes.map(c=>`<option value="${c.id}">${esc(c.code)}</option>`).join('')}</select>
-    <select class="i" id="fs" style="width:auto"><option value="active">Active</option><option value="all">All statuses</option><option value="completed">Completed</option></select>
+    <label class="chk" style="margin:0"><input type="checkbox" id="fs"> Include completed students</label>
     <label class="chk" style="margin:0"><input type="checkbox" id="fn" ${params.get('need')?'checked':''}> Needs drives</label></div>
-    <div class="chips mb" id="ft"></div>
+    <div class="chips mb" id="ft"></div><div class="row mb"><b id="scount"></b></div>
     <div class="card"><div class="bd np tw" id="sl"></div></div>`;
-  let town = '';
-  const towns = [...new Set(students.filter(s => ['enrolled','incomplete'].includes(s.status)).map(s => s.city).filter(Boolean))].sort();
+  // grouped by classroom location (the student's class location); the town stays on each student's record
+  let loc = '';
+  const locOf = (s) => s.kind === 'private' ? '_p' : (s.classes?.location_id || '_none');
+  const ACTIVE = ['enrolled','incomplete'];
   const draw = () => {
-    const q = pg.querySelector('#q').value.toLowerCase(), fc = pg.querySelector('#fc').value, fs = pg.querySelector('#fs').value, need = pg.querySelector('#fn').checked;
-    pg.querySelector('#ft').innerHTML = `<button class="chip ${!town?'on':''}" data-t="">All towns</button>` + towns.map(t => `<button class="chip ${town===t?'on':''}" data-t="${esc(t)}"><i class="dot" style="background:${townColor(t)}"></i>${esc(t)}</button>`).join('');
-    pg.querySelectorAll('#ft [data-t]').forEach(b => b.onclick = () => { town = b.dataset.t; draw(); });
-    const list = students.filter(s => { const p = prog[s.id]||{}; if (town && s.city !== town) return false;
-      if (fs==='active' && !['enrolled','incomplete'].includes(s.status)) return false; if (fs==='completed' && s.status!=='completed') return false;
+    const q = pg.querySelector('#q').value.toLowerCase(), fc = pg.querySelector('#fc').value, withDone = pg.querySelector('#fs').checked, need = pg.querySelector('#fn').checked;
+    // everything except the location filter — chip counters use this
+    const base = students.filter(s => { const p = prog[s.id]||{};
+      if (withDone ? !ACTIVE.concat('completed').includes(s.status) : !ACTIVE.includes(s.status)) return false;
       if (fc==='_p' && s.kind!=='private') return false; if (fc && fc!=='_p' && s.class_id!==fc) return false;
       if (need && (s.kind!=='driver_ed' || (p.btw_min>=600 && p.obs_min>=360))) return false;
-      return !q || [sname(s), s.phone, s.parent_name, s.parent_phone, s.classes?.code, s.email].join(' ').toLowerCase().includes(q); });
+      return !q || [sname(s), s.phone, s.parent_name, s.parent_phone, s.classes?.code, s.email, s.city].join(' ').toLowerCase().includes(q); });
+    const cntL = (k) => base.filter(s => locOf(s) === k).length;
+    const chips = S.locations.filter(l => l.active !== false || students.some(s => locOf(s) === l.id)).map(l => [l.id, l.name, locColor(l.id)])
+      .concat(students.some(s => s.kind === 'private') ? [['_p','Private drivers','#64748b']] : []).concat(students.some(s => locOf(s) === '_none') ? [['_none','No class yet','#9ca3af']] : []);
+    pg.querySelector('#ft').innerHTML = `<button class="chip ${!loc?'on':''}" data-t="">All locations <span class="muted">${base.length}</span></button>` + chips.map(([k,l,c]) => `<button class="chip ${loc===k?'on':''}" data-t="${k}"><i class="dot" style="background:${c}"></i>${esc(l)} <span class="muted">${cntL(k)}</span></button>`).join('');
+    pg.querySelectorAll('#ft [data-t]').forEach(b => b.onclick = () => { loc = b.dataset.t; draw(); });
+    // active students first, completed at the bottom; alphabetical within each
+    const list = base.filter(s => !loc || locOf(s) === loc).sort((a, b) => (a.status === 'completed') - (b.status === 'completed') || (a.last_name||'').localeCompare(b.last_name||'') || (a.first_name||'').localeCompare(b.first_name||''));
+    const nAct = list.filter(s => s.status !== 'completed').length, nDone = list.length - nAct;
+    const where = !loc ? 'All locations' : (chips.find(c => c[0] === loc) || [,''])[1];
+    pg.querySelector('#scount').innerHTML = `${esc(where)}: ${list.length} student${list.length===1?'':'s'}${withDone ? ` <span class="small muted">(${nAct} active · ${nDone} completed)</span>` : ''}`;
     pg.querySelector('#sl').innerHTML = list.length ? `<table class="t stack"><thead><tr><th>Student</th><th>Class · Instructor</th><th>Classroom</th><th>Behind wheel</th><th>Observation</th><th class="hide-m">Upcoming</th><th class="hide-m">Missed / essays</th>${isMgr()?'<th>Payment</th>':''}</tr></thead><tbody>${list.map(s => { const p = prog[s.id]||{};
       return `<tr class="click" onclick="location.hash='#/student/${s.id}'"><td class="b">${esc(sname(s))} ${sixTag(s)} ${!isMgr()?docTag(s.id):''} ${s.status!=='enrolled'?`<span class="badge">${esc(s.status)}</span>`:''}<div>${townTag(s.city)}</div><div class="small muted">${esc(s.phone||'')}</div></td>
       <td>${s.kind==='private'?'<span class="badge">Private driver</span>':esc(s.classes?.code||'—')}<div class="small muted">${esc(staffName(s.classes?.instructor_id))}</div></td>
       <td>${s.kind==='private'?'—':bar(p.classroom_min,1800)+`<span class="small">${hrs(p.classroom_min)}</span>`}</td><td>${bar(p.btw_min, s.kind==='private'?Math.max(p.btw_min,60):600)}<span class="small">${hrs(p.btw_min)}</span></td><td>${s.kind==='private'?'—':bar(p.obs_min,360)+`<span class="small">${hrs(p.obs_min)}</span>`}</td><td class="hide-m">${p.scheduled_count?`<span class="badge blue">${p.scheduled_count} scheduled</span>`:'<span class="muted">—</span>'}</td><td class="hide-m">${p.chapters_absent?`<span class="badge ${p.essays_missing?'red':'green'}">${p.chapters_absent} missed · ${p.essays_missing?p.essays_missing+' essay'+(p.essays_missing>1?'s':'')+' due':'essays in'}</span>`:'<span class="muted">—</span>'}</td>${isMgr()?`<td>${payBadge(s.id)||(docTag(s.id)?'':'<span class="muted">—</span>')}${docTag(s.id)?'<div>'+docTag(s.id)+'</div>':''}</td>`:''}</tr>`; }).join('')}</tbody></table>` : '<div class="empty">No students match.</div>';
   };
-  ['q','fc','fs','fn'].forEach(k => pg.querySelector('#'+k).addEventListener('input', draw)); draw();
+  ['q','fc','fs','fn'].forEach(k => pg.querySelector('#'+k).addEventListener(k === 'q' ? 'input' : 'change', draw)); draw();
 };
 
 PAGES.student = async (id, tab='overview') => {
