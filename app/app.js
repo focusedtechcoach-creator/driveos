@@ -466,8 +466,7 @@ function navItems() {
   // 5th field = dropdown group in the sidebar (Schedule holds drives, the school calendar and availability)
   const G = ['Schedule','cal'];
   const items = [['today','Today','home'],['schedule','Scheduled drives','car',G],['calendar','School calendar','cal',G],['slots','Availability','clock',G],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book']];
-  items.push(['payments','Payments','card']);
-  items.push(['fleet','Fleet','car']);
+  if (isMgr()) items.push(['payments','Payments','card'], ['fleet','Fleet','car']);   // teachers (instructor role) never see Payments or Fleet
   items.push(['staff', isMgr() ? 'Staff' : 'My license', 'badge']);
   items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar']);
   if (isMgr()) items.push(['users','Users & log in as','users'], ['settings','Settings','gear']);
@@ -3758,7 +3757,7 @@ PAGES.payments = async () => {
   pg.querySelectorAll('[data-pl]').forEach(b => b.onclick = async () => { const x = owing.find(o => o.id === b.dataset.pl);
     try { must(await sb.rpc('send_pay_link', { p_student: x.id })); toast(`Pay link texted to ${x.payer === 'student' ? x.first_name : (x.parent_name || 'the parent')}`); } catch (e) { toast(friendly(e), true); } });
 };
-PAGES.paid = async () => { if (S.profile) { toast('Thank you — your payment is being confirmed by Square'); location.hash = isStaff() ? '#/payments' : '#/billing'; } };
+PAGES.paid = async () => { if (S.profile) { toast('Thank you — your payment is being confirmed by Square'); location.hash = isMgr() ? '#/payments' : isStaff() ? '#/today' : '#/billing'; } };
 
 PAGES.billing = async () => {
   const pg = portalShell('Payments'); const s = S.curStudent; if (!s) return noStudent(pg);
