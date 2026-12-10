@@ -689,3 +689,11 @@ h1 .six{font-size:13px;vertical-align:4px}
 
 .tguide{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px} .tguide>li{line-height:1.45}
 .tg{display:flex;flex-direction:column;gap:6px;margin-top:6px} .tg-i{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--line);border-radius:10px} .tg-i .sp{flex:1}
+
+.nav .ngrp{margin-bottom:2px} .nav .ngrp>summary{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:var(--ink2);font-weight:500;cursor:pointer;list-style:none} .nav .ngrp>summary::-webkit-details-marker{display:none}
+.nav .ngrp>summary:hover{background:var(--panel);color:var(--ink)} .nav .ngrp>summary.on{color:var(--blue)} .nav .ngrp>summary svg{width:18px;height:18px;flex:none}
+.nav .ngrp .chev{margin-left:auto;font-size:11px;transition:transform .15s} .nav .ngrp:not([open]) .chev{transform:rotate(-90deg)}
+.nav a.sub{padding-left:38px;font-size:.95em}
+.srec{border-bottom:1px solid var(--line2)} .srec>summary{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;list-style:none} .srec>summary::-webkit-details-marker{display:none}
+.srec .srec-h{display:flex;flex-direction:column;min-width:0} .srec.missing>summary{box-shadow:inset 3px 0 var(--red)} .srec.progress>summary{box-shadow:inset 3px 0 var(--blue)} .srec.complete>summary{box-shadow:inset 3px 0 var(--green)}
+.srec .srec-b{padding:0 16px 14px} .srec .sp{flex:1}

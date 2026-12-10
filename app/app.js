@@ -463,9 +463,10 @@ function navItems() {
   const r = S.profile.role;
   if (S.profile.role === 'parent') return [['billing','Payments','card'],['documents','Documents','file']];   // parents: payments + read-only legal documents
   if (!isStaff()) return [['home','Home','home']].concat((S.myStudents||[]).some(x => x.kind === 'driver_ed') ? [['study','Study','book']] : []).concat([['drives','Drives','cal'],['request','Request','plus'],['messages','Messages','chat'],['documents','Documents','file']]);   // students never see payments
-  const items = [['today','Today','home'],['schedule','Schedule','cal'],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['calendar','School calendar','cal'],['curriculum','Curriculum','book'],['slots','Availability','clock']];
+  // 5th field = dropdown group in the sidebar (Schedule holds drives, the school calendar and availability)
+  const G = ['Schedule','cal'];
+  const items = [['today','Today','home'],['schedule','Scheduled drives','car',G],['calendar','School calendar','cal',G],['slots','Availability','clock',G],['messages','Inbox','inbox'],['classes','Classes','book'],['students','Students','users'],['documents','Documents','file'],['curriculum','Curriculum','book']];
   items.push(['payments','Payments','card']);
-  if (isMgr()) items.push(['records','Records','archive']);
   items.push(['fleet','Fleet','car']);
   items.push(['staff', isMgr() ? 'Staff' : 'My license', 'badge']);
   items.push(['payroll', isMgr() ? 'Payroll' : 'My pay', 'dollar']);
@@ -474,20 +475,29 @@ function navItems() {
 }
 const PAGES = {};
 const defPage = () => isStaff() ? 'today' : (S.profile?.role === 'parent' ? 'billing' : 'home');
+const navOpen = (g) => { try { return localStorage.getItem('nav:' + g) === '1'; } catch (e) { return false; } };
 function shell(title, actions='') {
   const cur = (location.hash.slice(2).split('?')[0].split('/')[0]) || defPage();
   const items = navItems();
-  const tabs = items.slice(0,4); const rest = items.slice(4);
+  // phone tab bar: a dropdown group counts once (its first page, with the group's name)
+  const heads = []; items.forEach(it => { if (!it[3]) heads.push(it); else if (!heads.some(h => h.grp === it[3])) heads.push(Object.assign([it[0], it[3][0], it[3][1]], { grp: it[3] })); });
+  const tabs = heads.slice(0,4); const rest = items.filter(it => !tabs.some(t => t[0] === it[0]));
   const cnt = (k) => S.counts[k] ? `<span class="cnt">${S.counts[k]}</span>` : '';
+  const sideNav = () => { let out = '', i = 0; while (i < items.length) { const it = items[i];
+      if (!it[3]) { out += `<a href="#/${it[0]}" class="${cur===it[0]?'on':''}">${ic(it[2])}${it[1]}${cnt(it[0])}</a>`; i++; continue; }
+      const kids = []; while (i < items.length && items[i][3] === it[3]) kids.push(items[i++]); const open = kids.some(k => k[0] === cur);
+      out += `<details class="ngrp" ${open || navOpen(it[3][0]) ? 'open' : ''} data-g="${esc(it[3][0])}"><summary class="${open?'on':''}">${ic(it[3][1])}${it[3][0]}<span class="chev">▾</span></summary>${kids.map(k => `<a href="#/${k[0]}" class="sub ${cur===k[0]?'on':''}">${k[1]}${cnt(k[0])}</a>`).join('')}</details>`; }
+    return out; };
   $app.innerHTML = `<div class="shell">
     <aside class="side"><div class="brand"><img src="logo.png" alt="${esc(SN())}">${''}</div>
-      <nav class="nav">${items.map(([k,l,i]) => `<a href="#/${k}" class="${cur===k?'on':''}">${ic(i)}${l}${cnt(k)}</a>`).join('')}</nav>
+      <nav class="nav">${sideNav()}</nav>
       <div class="me"><div class="avatar">${initials(S.profile.full_name)}</div><div class="who" ${IMP()?'':'id="cpw" title="Change password" style="cursor:pointer"'}><b>${esc(S.profile.full_name)}</b><span>${ROLE_LABEL[S.profile.role]}</span></div>
       <button class="btn g sm" id="tsz" title="Text size">A<span style="font-size:1.25em">A</span></button><button class="btn g sm" id="so" title="Sign out">${ic('out')}</button></div></aside>
     <div class="main"><div class="stick">${IMP() ? `<div class="imp">${ic('users')}<span>Viewing the app as <b>${esc(S.profile.full_name)}</b> (${ROLE_LABEL[S.profile.role]}). Anything you do is saved as them.</span><button class="btn sm" id="impback">Return to ${esc(IMP().name)}</button></div>` : ''}<header class="top"><img class="mlogo" src="logo.png" alt="">${S.settings.demo_mode===true?'<span class="demo hide-d">DEMO</span>':''}<h1 class="hide-m">${esc(title)}</h1><span class="sp"></span>${actions}</header></div>
       <div class="page"><h1 class="hide-d" style="font-size:20px;margin:0 0 14px">${esc(title)}</h1><div id="pg"></div></div></div>
-    <nav class="tabbar">${tabs.map(([k,l,i]) => `<a href="#/${k}" class="${cur===k?'on':''}">${ic(i)}${l.split(' ')[0]}${cnt(k)}</a>`).join('')}
+    <nav class="tabbar">${tabs.map(t => { const [k,l,i] = t; const on = t.grp ? items.some(x => x[3] === t.grp && x[0] === cur) : cur === k; return `<a href="#/${k}" class="${on?'on':''}">${ic(i)}${l.split(' ')[0]}${cnt(k)}</a>`; }).join('')}
       <a href="javascript:void 0" id="morebtn" class="${rest.some(r=>r[0]===cur)?'on':''}">${ic('more')}More</a></nav></div>`;
+  document.querySelectorAll('.ngrp').forEach(d => d.addEventListener('toggle', () => { try { localStorage.setItem('nav:' + d.dataset.g, d.open ? '1' : '0'); } catch (e) {} }));
   document.getElementById('so').onclick = () => signOutOrReturn();
   const ib = document.getElementById('impback'); if (ib) ib.onclick = returnToMe;
   document.getElementById('morebtn').onclick = () => modal({ title:'Menu', body:`<div class="sheet">${rest.map(([k,l,i]) => `<a href="#/${k}" data-x>${ic(i)}${l}</a>`).join('')}<a href="javascript:void 0" id="tsz2"><b style="width:20px;text-align:center">A</b>${document.documentElement.classList.contains('big')?'Normal text size':'Larger text'}</a>${IMP()?'':`<a href="javascript:void 0" id="cpw2">${ic('gear')}Change password</a>`}<a href="javascript:void 0" id="so2">${ic('out')}Sign out (${esc(S.profile.full_name)})</a></div>`,
@@ -500,6 +510,7 @@ async function route() {
   if (!S.profile) return;
   const [page, ...args] = (location.hash.slice(2).split('?')[0] || defPage()).split('/');
   if (page === 'requests' && isStaff()) { location.hash = '#/messages'; return; }
+  if (page === 'records' && !args.length && isStaff()) { location.hash = '#/documents/records'; return; }
   const allowed = navItems().map(n => n[0]).concat(['paid']).concat(isStaff() ? ['student','class','slots','curriculum','questions','study'] : []).concat(isMgr() ? ['users','texts','import','records'] : []);
   const fn = PAGES[allowed.includes(page) ? page : defPage()];
   refreshCounts();
@@ -929,12 +940,13 @@ function driveTable(lessons, sessions = [], { days = null, empty = 'Nothing sche
 }
 
 PAGES.schedule = async () => {
-  const pg = shell('Schedule', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
+  const pg = shell('Scheduled drives', `<button class="btn p" id="nd">${ic('plus')}<span class="hide-m">Schedule drive</span></button>`);
   document.getElementById('nd').onclick = () => lessonForm();
   await loadOutline();
   const params = new URLSearchParams(location.hash.split('?')[1]||'');
   const monday = mondayOf(params.get('w') || localDate());
-  const who = params.get('i') ?? '';
+  // admin/office see everyone; instructor logins start on their own drives and can switch to anyone (i=all)
+  const who0 = params.get('i') ?? (S.profile.role === 'instructor' ? S.profile.id : ''); const who = who0 === 'all' ? '' : who0;
   let q = sb.from('lessons').select(LESSON_SEL).gte('starts_at', toISO(monday,'00:00')).lt('starts_at', toISO(addDays(monday,7),'00:00')).order('starts_at');
   if (who) q = q.eq('instructor_id', who);
   const [lessons, sessions] = await Promise.all([ q.then(must), sb.from('class_sessions').select(SESS_SEL).gte('date', monday).lte('date', addDays(monday,6)).order('start_time').then(must), loadForf() ]);
@@ -944,7 +956,7 @@ PAGES.schedule = async () => {
   const days = [...Array(7)].map((_,i) => addDays(monday,i));
   pg.innerHTML = `<div class="row mb">
       <button class="btn sm" id="pw">${ic('left')}</button><b>${fmtD(monday)} – ${fmtD(addDays(monday,6))}</b><button class="btn sm" id="nw">${ic('right')}</button><button class="btn sm" id="tw">This week</button>
-      <span class="sp"></span><a class="btn sm" href="#/slots">${ic('plus')}Availability</a><select class="i" id="who" style="width:auto"><option value="">Everyone</option>${instrs.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${p.id===S.profile.id?'Just me':esc(p.full_name)}</option>`).join('')}</select></div>
+      <span class="sp"></span><a class="btn sm" href="#/slots">${ic('plus')}Availability</a><select class="i" id="who" style="width:auto"><option value="all">Everyone</option>${instrs.map(p=>`<option value="${p.id}" ${p.id===who?'selected':''}>${p.id===S.profile.id?'Just me':esc(p.full_name)}</option>`).join('')}</select></div>
     <div class="card"><div class="bd np tw">${driveTable(lessons, sess, { days })}</div></div>
     <div class="row small muted mt"><span><i class="dot" style="background:var(--blue)"></i>Scheduled</span><span><i class="dot" style="background:var(--amber)"></i>Needs log</span><span><i class="dot" style="background:var(--green)"></i>Done</span><span><i class="dot" style="background:var(--red)"></i>Forfeit</span><span><i class="dot" style="background:#7c3aed"></i>Class</span></div>`;
   pg.querySelector('#pw').onclick = () => go(addDays(monday,-7), who);
@@ -1271,6 +1283,7 @@ PAGES.texts = async () => {
 /* ======================= DOCUMENTS ======================= */
 const REQ_DOCS = () => { const v = S.settings.required_documents; return Array.isArray(v) && v.length ? v : [{key:'birth_cert',label:'Birth certificate / proof of age'},{key:'policy',label:'Signed school policies'},{key:'contract',label:'School contract'},{key:'family_10h',label:'10 hours with family form'},{key:'consent',label:'Parent / guardian consent form'}]; };
 const DOC_FLAG = { birth_cert:'birth_cert', policy:'policy', contract:'contract_signed', family_10h:'family_10h' };
+const EXTRA_DOC = { final_exam:'Final exam (graded)', prior_hours:'Prior hours letter / certificate' };
 const DEFAULT_PROGRAMS = [{key:'weeknight',name:'Weeknight',price:945},{key:'weekend',name:'Weekend',price:995},{key:'sunday',name:'Sunday Night',price:1045},{key:'summer',name:'Summer',price:945},{key:'accelerated',name:'Accelerated',price:1145}];
 const PROGRAMS = () => (Array.isArray(S.settings.programs) && S.settings.programs.length ? S.settings.programs : DEFAULT_PROGRAMS);
 const progName = (k) => (PROGRAMS().find(p => p.key === k) || {}).name || (k ? k[0].toUpperCase() + k.slice(1) : '');
@@ -1295,9 +1308,9 @@ const docBar = (have, need) => { const p = need ? Math.round(have / need * 100) 
 
 PAGES.documents = async (tab = 'students', sub) => {
   if (!isStaff()) return portalDocuments();
-  if (!['students','classroom','school','enrollee','state','green'].includes(tab)) tab = 'students';
+  if (!['students','classroom','school','enrollee','state','green'].concat(isAdminRole() ? ['records'] : []).includes(tab)) tab = 'students';
   const pg = shell('Documents');
-  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents'],['enrollee','Enrollee report'],['state','Monthly report'],['green','Green cards']];
+  const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents'],['enrollee','Enrollee report'],['state','Monthly report'],['green','Green cards']].concat(isAdminRole() ? [['records','State records']] : []);
   const due99 = S.counts.documents || 0;
   pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}${k==='enrollee' && due99 ? ` <span class="tabn red">${due99}</span>` : ''}</a>`).join('')}</div><div id="dc"></div>`;
   const dc = pg.querySelector('#dc');
@@ -1312,6 +1325,9 @@ PAGES.documents = async (tab = 'students', sub) => {
       || classes.find(c => c.start_date <= today0) || classes[0] || {}).id;
   const classSel = (allowAll) => `<select class="i" id="csel" style="max-width:360px">${allowAll?`<option value="all" ${sub==='all'?'selected':''}>All classes</option>`:''}${classes.map(c => `<option value="${c.id}" ${c.id===pickId && sub!=='all'?'selected':''}>${esc(c.code)} · ${esc(c.locations?.name||'')} · starts ${fmtDs(c.start_date)}</option>`).join('')}</select>`;
   const bindSel = () => { const s = dc.querySelector('#csel'); if (s) s.onchange = () => location.hash = `#/documents/${tab}/${s.value}`; };
+
+  /* ---- state records (admin only): the 5-year file, searchable, with what's missing ---- */
+  if (tab === 'records') { return stateRecords(dc, classes); }
 
   /* ---- student documents ---- */
   if (tab === 'students') {
@@ -1545,6 +1561,84 @@ PAGES.documents = async (tab = 'students', sub) => {
   }
 };
 
+/* ---------- State records (Admin only): what NH requires schools to keep for 5 years (Saf-C 3114.05), per student ----------
+   Checklist built from the app's own records + saved documents. "Not due yet" = the class or drives aren't finished. */
+const isAdminRole = () => ['admin','developer'].includes(S.profile?.role);
+async function fetchAll(make) { const out = []; for (let i = 0; ; i += 1000) { const r = must(await make().range(i, i + 999)); out.push(...r); if (r.length < 1000) return out; } }
+function stateChecklist(s, ctx) {
+  const c = ctx.cls[s.class_id] || null, p = ctx.prog[s.id] || {}, docs = ctx.docs[s.id] || new Set();
+  const today = localDate(), ended = s.status === 'completed' || !!(c && c.end_date && c.end_date < today), done = s.status === 'completed' || !!s.locked_at;
+  const green = ctx.green[s.id];
+  const items = ctx.items[s.class_id] || [], fin = items.filter(it => ctx.finalSeqs.includes(it.outline_seq)), reg = items.filter(it => !ctx.finalSeqs.includes(it.outline_seq));
+  const got = ctx.graded[s.id] || new Set(); const regGot = reg.filter(it => got.has(it.id)).length;
+  const btw = (p.btw_min || 0) + (s.prior_btw_min || 0), obs = (p.obs_min || 0) + (s.prior_obs_min || 0), cm = p.classroom_min || 0, gc = Math.min(p.good_cause_min || 0, 240);
+  const st = (ok, notDue) => ok ? 'ok' : notDue ? 'pending' : 'missing';
+  const L = [
+    { label:'Proof of age (birth certificate or passport)', rule:'Saf-C 3110.01(c)', s: st(s.birth_cert || docs.has('birth_cert')) },
+    { label:'School policies signed by parent / guardian', rule:'Saf-C 3110.03', s: st(!!s.policy_signed_at || docs.has('policy')) },
+    { label:'Classroom record — attendance and 30 hours', rule:'Saf-C 3110.04, 3110.07(b)', s: st(cm >= 1800 - gc, !ended), d: `${hrs(cm)} of 30h${gc ? ` (+${hrs(gc)} excused)` : ''}` },
+    { label:'Absences documented, make-up work graded', rule:'Saf-C 3110.04(e)–(g)', s: st(!(p.essays_missing > 0)), d: p.chapters_absent ? `${p.chapters_absent} missed · ${p.essays_missing || 0} make-up essay${p.essays_missing === 1 ? '' : 's'} missing` : 'No absences' },
+    { label:'Test grades recorded', rule:'Saf-C 3110.07(b)', s: st(reg.length > 0 && regGot >= reg.length, !ended), d: reg.length ? `${regGot} of ${reg.length}` : 'No tests set up' },
+    { label:'Final exam grade recorded', rule:'Saf-C 3112.02(b)', s: st(fin.some(it => got.has(it.id)), !ended) },
+    { label:'Final exam — photo of the graded test', rule:'Kept with classroom records', s: st(docs.has('final_exam'), !ended) },
+    { label:'Behind-the-wheel record — 10 hours', rule:'Saf-C 3110.05, 3110.07(c)', s: st(btw >= 600, !done), d: `${hrs(btw)} of 10h` },
+    { label:'Observation — 6 hours', rule:'Saf-C 3110.05', s: st(obs >= 360, !done), d: `${hrs(obs)} of 6h` },
+    { label:'DSMV 210 certificate issued and numbered', rule:'Saf-C 3110.08', s: st(!!green, !done), d: green ? '#' + green.cert_no : '' } ];
+  if (s.prior_btw_min || s.prior_obs_min) L.push({ label:'Letter / certificate for hours from another program', rule:'Saf-C 3110.08(d)–(e)', s: st(docs.has('prior_hours')) });
+  const list = s.status === 'withdrawn' ? L.slice(0, 4) : L;
+  const miss = list.filter(x => x.s === 'missing').length, pend = list.filter(x => x.s === 'pending').length;
+  const base = s.locked_at || s.completed_at || (c && c.end_date) || s.created_at; const keep = base ? (Number(String(base).slice(0, 4)) + Number(S.settings.records_retention_years || 5)) + String(base).slice(4, 10) : '';
+  return { list, miss, pend, keep, status: miss ? 'missing' : pend ? 'progress' : 'complete' };
+}
+async function stateRecords(dc, classes) {
+  if (!isAdminRole()) { dc.innerHTML = '<div class="empty">Admin only.</div>'; return; }
+  const P = new URLSearchParams(location.hash.split('?')[1] || '');
+  const f = { q: P.get('q') || '', c: P.get('c') || '', l: P.get('l') || '', i: P.get('i') || '', st: P.get('st') || '' };
+  dc.innerHTML = '<div class="empty">Loading records…</div>';
+  const [studs, docs, prog, greens, items, grades] = await Promise.all([
+    fetchAll(() => sb.from('students').select('id,first_name,last_name,dob,city,kind,status,class_id,birth_cert,policy_signed_at,prior_btw_min,prior_obs_min,locked_at,completed_at,created_at').eq('kind','driver_ed').order('last_name')),
+    fetchAll(() => sb.from('student_documents').select('student_id,doc_key')), progressMap(),
+    fetchAll(() => sb.from('green_cards').select('student_id,cert_no,status').eq('status','issued')),
+    fetchAll(() => sb.from('grade_items').select('id,class_id,outline_seq')),
+    fetchAll(() => sb.from('grades').select('item_id,student_id,wrong,points')) ]);
+  const ctx = { cls: Object.fromEntries(classes.map(c => [c.id, c])), prog, docs:{}, green:{}, items:{}, graded:{}, finalSeqs: UNITS.filter(u => u.is_final).map(u => u.seq) };
+  docs.forEach(d => (ctx.docs[d.student_id] = ctx.docs[d.student_id] || new Set()).add(d.doc_key));
+  greens.forEach(g => ctx.green[g.student_id] = g);
+  items.forEach(it => (ctx.items[it.class_id] = ctx.items[it.class_id] || []).push(it));
+  grades.forEach(g => { if (g.wrong != null || g.points != null) (ctx.graded[g.student_id] = ctx.graded[g.student_id] || new Set()).add(g.item_id); });
+  const teachersOf = (c) => c ? [c.instructor_id].concat(c.instructor_ids || []).filter(Boolean) : [];
+  const rows = studs.map(s => ({ s, c: ctx.cls[s.class_id] || null, k: stateChecklist(s, ctx) }));
+  const show = rows.filter(({ s, c, k }) => (!f.q || (s.first_name + ' ' + s.last_name).toLowerCase().includes(f.q.toLowerCase()))
+    && (!f.c || s.class_id === f.c) && (!f.l || (c && c.location_id === f.l)) && (!f.i || teachersOf(c).includes(f.i)) && (!f.st || k.status === f.st));
+  const nMiss = rows.filter(r => r.k.status === 'missing').length;
+  const instrs = S.staff.filter(p => teaches(p));
+  const opt = (v, l, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`;
+  const badge = (k) => k.status === 'missing' ? `<span class="badge red">${k.miss} missing</span>` : k.status === 'progress' ? `<span class="badge blue">In progress</span>` : `<span class="badge green">Complete</span>`;
+  const icon = { ok:'<b class="green">✓</b>', missing:'<b class="red">✗</b>', pending:'<b class="muted">○</b>' };
+  const word = { ok:'', missing:'<span class="badge red">Missing</span>', pending:'<span class="badge">Not due yet</span>' };
+  const sc = f.c ? ctx.cls[f.c] : null;
+  dc.innerHTML = `<div class="note"><div><b>State records — kept ${esc(S.settings.records_retention_years || 5)} years (NH Saf-C 3114.05).</b> Everything the state can inspect, for every student: documents on file and the records the app keeps (attendance, grades, drives, certificates). Only Admin sees this. Records can't be deleted.</div></div>
+    <div class="row mb rfil" style="flex-wrap:wrap;gap:8px">
+      <input class="i" id="rf-q" placeholder="Search student…" value="${esc(f.q)}" style="max-width:220px">
+      <select class="i" id="rf-c" style="max-width:230px">${opt('', 'All classrooms', f.c)}${classes.map(c => opt(c.id, `${c.code} · ${c.locations?.name || ''}`, f.c)).join('')}</select>
+      <select class="i" id="rf-l" style="max-width:180px">${opt('', 'All locations', f.l)}${(S.locations || []).map(l => opt(l.id, l.name, f.l)).join('')}</select>
+      <select class="i" id="rf-i" style="max-width:200px">${opt('', 'All instructors', f.i)}${instrs.map(p => opt(p.id, p.full_name, f.i)).join('')}</select>
+      <select class="i" id="rf-st" style="max-width:190px">${opt('', 'Any status', f.st)}${opt('missing', `Missing something (${nMiss})`, f.st)}${opt('progress', 'In progress', f.st)}${opt('complete', 'Complete', f.st)}</select>
+      <span class="sp"></span><span class="small muted">${show.length} of ${rows.length} students</span></div>
+    ${sc ? `<div class="card mb"><div class="hd"><h3>${esc(sc.code)} — class records</h3><span class="sp"></span><a class="btn sm p" href="#/records/${sc.id}">${ic('archive')}Class packet (zip)</a></div><div class="bd">
+      <div class="row small" style="gap:16px;flex-wrap:wrap"><span>${sc.dsmv99_sent_at ? `<b class="green">✓</b> DSMV 99 enrollee report sent ${fmtDs(String(sc.dsmv99_sent_at).slice(0,10))}` : `<b class="red">✗</b> DSMV 99 enrollee report not marked sent`} <span class="muted">· Saf-C 3110.18</span></span>
+      <span><b>${rows.filter(r => r.s.class_id === sc.id && r.k.status === 'complete').length}</b> of ${rows.filter(r => r.s.class_id === sc.id).length} student files complete</span><span class="muted">Monthly DSMV 111 reports: Monthly report tab</span></div></div></div>` : ''}
+    <div class="card"><div class="bd np">${show.length ? show.map(({ s, c, k }) => `<details class="srec ${k.status}"><summary><div class="srec-h"><b>${esc(s.last_name)}, ${esc(s.first_name)}</b><span class="small muted">${esc(c ? c.code + ' · ' + (c.locations?.name || '') : 'No class')}${s.status === 'withdrawn' ? ' · withdrawn' : s.locked_at ? ' · graduated' : ''}${k.keep ? ' · keep until ' + fmtDs(k.keep) : ''}</span></div><span class="sp"></span>${badge(k)}</summary>
+        <div class="srec-b"><table class="t"><tbody>${k.list.map(x => `<tr><td style="width:24px">${icon[x.s]}</td><td>${esc(x.label)}${x.d ? `<div class="sub">${esc(x.d)}</div>` : ''}</td><td class="small muted">${esc(x.rule)}</td><td>${word[x.s]}</td></tr>`).join('')}</tbody></table>
+        <div class="row mt" style="gap:6px"><button class="btn sm p" data-rd="${s.id}">${ic('camera')}Documents</button><a class="btn sm" href="#/student/${s.id}">Student record</a><a class="btn sm" href="#/records/${s.class_id || 'private'}?s=${s.id}">${ic('archive')}Packet (zip)</a></div></div></details>`).join('') : '<div class="empty">No students match.</div>'}</div></div>
+    <div class="small muted mt">Checklist from NH Saf-C 3100: proof of age (3110.01), signed policies (3110.03), classroom record, test and final grades (3110.07, 3112.02), absences and make-up work (3110.04), behind-the-wheel and observation records (3110.05, 3110.07), DSMV 210 certificates incl. voided numbers (3110.08), enrollee and monthly reports (3110.18–19). Kept 5 years (3114.05).</div>`;
+  const go = () => { const v = { q: dc.querySelector('#rf-q').value.trim(), c: dc.querySelector('#rf-c').value, l: dc.querySelector('#rf-l').value, i: dc.querySelector('#rf-i').value, st: dc.querySelector('#rf-st').value };
+    location.hash = '#/documents/records?' + new URLSearchParams(Object.entries(v).filter(([, x]) => x)).toString(); };
+  ['#rf-c','#rf-l','#rf-i','#rf-st'].forEach(id => dc.querySelector(id).onchange = go);
+  let t; dc.querySelector('#rf-q').oninput = () => { clearTimeout(t); t = setTimeout(go, 500); };
+  dc.querySelectorAll('[data-rd]').forEach(b => b.onclick = async () => { try { const st = must(await sb.from('students').select('*').eq('id', b.dataset.rd).single()); studentDocs(st, () => route()); } catch (e) { toast(friendly(e), true); } });
+  const qi = dc.querySelector('#rf-q'); if (f.q) { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }
+}
 async function studentDocs(s, onDone, opts = {}) {
   const first = opts.first || [];
   const req = REQ_DOCS().slice().sort((a, b) => (first.includes(b.key) ? 1 : 0) - (first.includes(a.key) ? 1 : 0));
@@ -1558,10 +1652,10 @@ async function studentDocs(s, onDone, opts = {}) {
     const row = (key, label) => { const mine = docs.filter(d => d.doc_key === key);
       return `<div class="drow ${mine.length?'ok':''}"><div class="dl"><b>${mine.length?'✓':'○'}</b><div><div class="dn">${esc(label)}</div><div class="thumbs">${mine.map(d => urls[d.id] ? `<img src="${urls[d.id]}" data-v="${d.id}" alt="">` : `<button type="button" class="btn sm" data-v="${d.id}">${ic('file')} ${esc((d.mime||'file').split('/').pop())}</button>`).join('')}</div></div></div>
         <div class="da"><label class="btn ${mine.length?'':'p'}">${ic('camera')} ${mine.length?'Add page':'Take photo'}<input type="file" accept="image/*" capture="environment" data-up="${key}" hidden></label><label class="btn g">Upload file<input type="file" accept="image/*,application/pdf" data-up="${key}" multiple hidden></label></div></div>`; };
-    box.innerHTML = `<div class="mb">${docBar(have, req.length)}</div>${req.map(r => row(r.key, r.label)).join('')}${row('other', 'Other documents')}<div class="small muted mt">Photos are saved straight to ${esc(s.first_name)}'s file. Only staff can see them. Kept for 5 years (NH Saf-C 3114.05) — they can't be deleted.</div>`;
+    box.innerHTML = `<div class="mb">${docBar(have, req.length)}</div>${req.map(r => row(r.key, r.label)).join('')}<div class="sh mt">For the state record</div>${row('final_exam', 'Final exam — photo of the graded test')}${(s.prior_btw_min || s.prior_obs_min) ? row('prior_hours', 'Letter / certificate for hours from another program') : ''}${row('other', 'Other documents')}<div class="small muted mt">Photos are saved straight to ${esc(s.first_name)}'s file. Only staff can see them. Kept for 5 years (NH Saf-C 3114.05) — they can't be deleted.</div>`;
     box.querySelectorAll('[data-up]').forEach(inp => inp.onchange = async () => { const files = [...inp.files]; if (!files.length) return; const key = inp.dataset.up; const lab = inp.closest('label'); lab.classList.add('busy');
       try { for (const f of files) { const r = await putFile('student-docs', s.id, f);
-          must(await sb.from('student_documents').insert({ student_id:s.id, doc_key:key, label:(req.find(x => x.key === key)||{}).label || 'Other', file_path:r.path, mime:r.mime, uploaded_by:S.profile.id })); }
+          must(await sb.from('student_documents').insert({ student_id:s.id, doc_key:key, label:(req.find(x => x.key === key)||{}).label || EXTRA_DOC[key] || 'Other', file_path:r.path, mime:r.mime, uploaded_by:S.profile.id })); }
         if (DOC_FLAG[key]) { try { await sb.rpc('set_student_check', { p_student:s.id, p_field:DOC_FLAG[key], p_value:true }); } catch (e) {} }
         toast('Saved to ' + s.first_name + '\'s documents'); docs = await load(); draw();
       } catch (e) { toast(friendly(e), true); lab.classList.remove('busy'); } });
@@ -3221,7 +3315,7 @@ function teachGuideHtml(units, res, attDone) {
     `<li><b>Teach tonight's lessons</b> — ${units.map(u => esc(u.label + (u.title && u.title !== u.label ? ' · ' + u.title : ''))).join(' & ')}${nLess ? ` (${nLess} lesson${nLess > 1 ? 's' : ''} in the checklist below)` : ''}.</li>`,
     acts.length ? `<li><b>Class activities</b> — hand these out while you teach and go over the answers together:<div class="tg">${acts.map(item).join('')}</div></li>` : '',
     tests.length ? `<li><b>Chapter test</b> — at the end of class${tests.filter(t => t.unit === tests[0].unit).length > 1 ? ' (use one version per chapter; A and B are interchangeable)' : ''}. Check it with the key and record the number wrong:<div class="tg">${tests.map(item).join('')}</div></li>` : '',
-    exam.length ? `<li><b>Final exam</b>:<div class="tg">${exam.map(item).join('')}</div></li>` : '',
+    exam.length ? `<li><b>Final exam</b>. Afterward, take a photo of each student's graded exam (Documents → student → <b>Final exam</b>) — it goes in the state record:<div class="tg">${exam.map(item).join('')}</div></li>` : '',
     `<li><b>Assign the reading</b> for next class and schedule drives.</li>` ].filter(Boolean);
   return `<div class="card mb"><div class="hd"><h3>Teaching guide</h3><span class="sp"></span><span class="small muted">Staff only · answer keys never go to students</span></div><div class="bd"><ol class="tguide">${steps.join('')}</ol></div></div>`;
 }
