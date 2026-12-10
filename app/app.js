@@ -1308,12 +1308,19 @@ const docBar = (have, need) => { const p = need ? Math.round(have / need * 100) 
 PAGES.documents = async (tab = 'students', sub) => {
   if (!isStaff()) return portalDocuments();
   // state paperwork (DSMV 99 enrollee report, DSMV 111 monthly report, DSMV 210 green cards, state records): Admin only
-  const STATE_TABS = [['enrollee','Enrollee report'],['state','Monthly report'],['green','Green cards'],['records','State records']];
+  const STATE_TABS = [['enrollee','Enrollee report'],['state','State reports'],['green','Green cards'],['records','State records']];
   if (!['students','classroom','school'].concat(isAdminRole() ? STATE_TABS.map(t => t[0]) : []).includes(tab)) tab = 'students';
   const pg = shell('Documents');
   const tabs = [['students','Student documents'],['classroom','Classroom documents'],['school','School documents']].concat(isAdminRole() ? STATE_TABS : []);
   const due99 = S.counts.documents || 0;
-  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}${k==='enrollee' && due99 ? ` <span class="tabn red">${due99}</span>` : ''}</a>`).join('')}</div><div id="dc"></div>`;
+  // State reports badge: DSMV 111 reports ready to print — one per class per month with a green card issued,
+  // for last month (due now / past due) and this month (ready, not due yet)
+  let ready111 = 0;
+  if (isAdminRole()) { try { const m0 = localDate().slice(0,7), prev = addDays(m0 + '-01', -1).slice(0,7);
+    const gcs = must(await sb.from('green_cards').select('issued_at, students(class_id)').eq('status','issued').gte('issued_at', toISO(prev + '-01','00:00')));
+    ready111 = new Set(gcs.filter(g => g.students?.class_id).map(g => g.students.class_id + ':' + new Date(g.issued_at).toLocaleDateString('en-CA', { timeZone:'America/New_York' }).slice(0,7))).size; } catch (e) {} }
+  const tabBadge = (k) => k === 'enrollee' && due99 ? ` <span class="tabn red">${due99}</span>` : k === 'state' && ready111 ? ` <span class="tabn" title="DSMV 111 monthly reports ready to print (last month and this month)">${ready111}</span>` : '';
+  pg.innerHTML = `<div class="tabs mb">${tabs.map(([k,l]) => `<a class="${tab===k?'on':''}" href="#/documents/${k}">${l}${tabBadge(k)}</a>`).join('')}</div><div id="dc"></div>`;
   const dc = pg.querySelector('#dc');
   await loadOutline();
   // classes this user can pick
@@ -1642,7 +1649,7 @@ async function stateRecords(dc, classes) {
       <span class="sp"></span><span class="small muted">${show.length} of ${rows.length} students</span></div>
     ${sc ? `<div class="card mb"><div class="hd"><h3>${esc(sc.code)} — class records</h3><span class="sp"></span><a class="btn sm p" href="#/records/${sc.id}">${ic('archive')}Class packet (zip)</a></div><div class="bd">
       <div class="row small" style="gap:16px;flex-wrap:wrap"><span>${sc.dsmv99_sent_at ? `<b class="green">✓</b> DSMV 99 enrollee report sent ${fmtDs(String(sc.dsmv99_sent_at).slice(0,10))}` : `<b class="red">✗</b> DSMV 99 enrollee report not marked sent`} <span class="muted">· Saf-C 3110.18</span></span>
-      <span><b>${rows.filter(r => r.s.class_id === sc.id && r.k.status === 'complete').length}</b> of ${rows.filter(r => r.s.class_id === sc.id).length} student files complete</span><span class="muted">Monthly DSMV 111 reports: Monthly report tab</span></div></div></div>` : ''}
+      <span><b>${rows.filter(r => r.s.class_id === sc.id && r.k.status === 'complete').length}</b> of ${rows.filter(r => r.s.class_id === sc.id).length} student files complete</span><span class="muted">Monthly DSMV 111 reports: State reports tab</span></div></div></div>` : ''}
     <div class="card"><div class="bd np">${show.length ? show.map(({ s, c, k }) => `<details class="srec ${k.status}"><summary><div class="srec-h"><b>${esc(s.last_name)}, ${esc(s.first_name)}</b><span class="small muted">${esc(c ? c.code + ' · ' + (c.locations?.name || '') : 'No class')}${s.status === 'withdrawn' ? ' · withdrawn' : s.locked_at ? ' · graduated' : ''}${k.keep ? ' · keep until ' + fmtDs(k.keep) : ''}</span></div><span class="sp"></span>${badge(k)}</summary>
         <div class="srec-b"><table class="t"><tbody>${k.list.map(x => `<tr><td style="width:24px">${icon[x.s]}</td><td>${esc(x.label)}${x.d ? `<div class="sub">${esc(x.d)}</div>` : ''}</td><td class="small muted">${esc(x.rule)}</td><td>${word[x.s]}</td></tr>`).join('')}</tbody></table>
         <div class="row mt" style="gap:6px"><button class="btn sm p" data-rd="${s.id}">${ic('camera')}Documents</button><a class="btn sm" href="#/student/${s.id}">Student record</a><a class="btn sm" href="#/records/${s.class_id || 'private'}?s=${s.id}">${ic('archive')}Packet (zip)</a></div></div></details>`).join('') : '<div class="empty">No students match.</div>'}</div></div>
