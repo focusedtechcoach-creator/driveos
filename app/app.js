@@ -1396,42 +1396,99 @@ async function shrinkImage(file, max = 1800, q = 0.82) {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); return blob ? new File([blob], (file.name||'photo').replace(/\.\w+$/,'') + '.jpg', { type:'image/jpeg' }) : file;
   } catch (e) { return file; }
 }
-/* ---- photos of documents → clean PDFs ----
-   Any picture of a document (camera or upload) is cropped to the page, cleaned up like a scan (grey, white paper,
-   dark text) and saved as a one-page PDF. Used automatically by putFile for every document bucket, and by the
-   Admin tool in Settings that converts photos already on file (the original photo is kept on record). */
+/* ---- photos of documents → clean PDFs (CamScanner-style) ----
+   1. find the sheet of paper and its four corners (works when the photo is tilted or taken at an angle),
+   2. straighten it into a flat rectangle (perspective correction),
+   3. clean it up: remove shadows and uneven light so the paper is white and the ink is crisp (colour kept),
+   4. save it as a one-page PDF that looks like a scan.
+   Used automatically for every document photo (putFile), and by the Admin tool that converts photos on file. */
 const DOC_BUCKETS = ['student-docs', 'class-docs', 'school-docs', 'teach-resources'];
 const isPhoto = (f) => /^image\//.test(f?.type || '') && f.type !== 'image/gif';
+function findPageCorners(c) {
+  const W = c.width, H = c.height, sw = 320, sh = Math.max(2, Math.round(320 * H / W));
+  const s = document.createElement('canvas'); s.width = sw; s.height = sh; const sg = s.getContext('2d', { willReadFrequently: true });
+  sg.filter = 'blur(2px)'; sg.drawImage(c, 0, 0, sw, sh); const d = sg.getImageData(0, 0, sw, sh).data, N = sw * sh;
+  const L = new Uint8Array(N), hist = new Uint32Array(256);
+  const sat = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { const r = d[i*4], g2 = d[i*4+1], b2 = d[i*4+2]; const v = (0.299 * r + 0.587 * g2 + 0.114 * b2) | 0; L[i] = v; hist[v]++; sat[i] = Math.max(r, g2, b2) - Math.min(r, g2, b2); }
+  // Otsu threshold: paper (bright) vs background
+  let sum = 0; for (let v = 0; v < 256; v++) sum += v * hist[v]; let sB = 0, wB = 0, best = 0, T = 128;
+  for (let v = 0; v < 256; v++) { wB += hist[v]; if (!wB) continue; const wF = N - wB; if (!wF) break; sB += v * hist[v]; const mB = sB / wB, mF = (sum - sB) / wF, b = wB * wF * (mB - mF) ** 2; if (b > best) { best = b; T = v; } }
+  // paper is bright and nearly colourless; skin, wood and fabric are tinted — leave them out
+  for (let i = 0; i < N; i++) if (sat[i] > 38) L[i] = 0;
+  // biggest bright region that touches the middle of the photo = the page
+  const lab = new Int32Array(N).fill(-1); let bestSize = 0, bestId = -1; const stack = []; let id = 0;
+  for (let st = 0; st < N; st++) { if (L[st] <= T || lab[st] !== -1) continue; let n = 0; stack.push(st); lab[st] = id;
+    while (stack.length) { const p = stack.pop(); n++; const x = p % sw, y = (p / sw) | 0;
+      if (x > 0 && lab[p-1] === -1 && L[p-1] > T) { lab[p-1] = id; stack.push(p-1); } if (x < sw-1 && lab[p+1] === -1 && L[p+1] > T) { lab[p+1] = id; stack.push(p+1); }
+      if (y > 0 && lab[p-sw] === -1 && L[p-sw] > T) { lab[p-sw] = id; stack.push(p-sw); } if (y < sh-1 && lab[p+sw] === -1 && L[p+sw] > T) { lab[p+sw] = id; stack.push(p+sw); } }
+    if (n > bestSize) { bestSize = n; bestId = id; } id++; }
+  if (bestSize < N * 0.2) return null;
+  // corners = the region's extreme points along the diagonals
+  let tl = [0,0,1e9], tr = [0,0,-1e9], br = [0,0,-1e9], bl = [0,0,-1e9];
+  for (let p = 0; p < N; p++) { if (lab[p] !== bestId) continue; const x = p % sw, y = (p / sw) | 0;
+    if (x + y < tl[2]) tl = [x, y, x + y]; if (x - y > tr[2]) tr = [x, y, x - y]; if (x + y > br[2]) br = [x, y, x + y]; if (y - x > bl[2]) bl = [x, y, y - x]; }
+  const k = W / sw, q = [tl, tr, br, bl].map(([x, y]) => [x * k, y * k]);
+  const area = Math.abs(q.reduce((a, [x, y], i) => { const [x2, y2] = q[(i + 1) % 4]; return a + x * y2 - x2 * y; }, 0)) / 2;
+  if (area < W * H * 0.2 || area > W * H * 0.985) return null;   // no clear page edge — keep the whole photo
+  return q;
+}
+// homography that maps the output rectangle (0,0)-(w,h) onto the page's corners in the photo
+function homography(w, h, q) {
+  const src = [[0,0],[w,0],[w,h],[0,h]], A = [], b = [];
+  for (let i = 0; i < 4; i++) { const [x, y] = src[i], [u, v] = q[i];
+    A.push([x, y, 1, 0, 0, 0, -u*x, -u*y]); b.push(u); A.push([0, 0, 0, x, y, 1, -v*x, -v*y]); b.push(v); }
+  for (let i = 0; i < 8; i++) { let m = i; for (let r = i + 1; r < 8; r++) if (Math.abs(A[r][i]) > Math.abs(A[m][i])) m = r;
+    [A[i], A[m]] = [A[m], A[i]]; [b[i], b[m]] = [b[m], b[i]];
+    for (let r = 0; r < 8; r++) { if (r === i) continue; const f = A[r][i] / A[i][i]; for (let cc = i; cc < 8; cc++) A[r][cc] -= f * A[i][cc]; b[r] -= f * b[i]; } }
+  return b.map((v, i) => v / A[i][i]);
+}
+function warpPage(c, q) {
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  let w = Math.round(Math.max(dist(q[0], q[1]), dist(q[3], q[2]))), h = Math.round(Math.max(dist(q[0], q[3]), dist(q[1], q[2])));
+  const k = Math.min(1, 2200 / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+  const H = homography(w, h, q), sd = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data, SW = c.width, SH = c.height;
+  const o = document.createElement('canvas'); o.width = w; o.height = h; const og = o.getContext('2d'); const out = og.createImageData(w, h), od = out.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const den = H[6] * x + H[7] * y + 1, u = (H[0] * x + H[1] * y + H[2]) / den, v = (H[3] * x + H[4] * y + H[5]) / den;
+    const x0 = Math.min(SW - 2, Math.max(0, u | 0)), y0 = Math.min(SH - 2, Math.max(0, v | 0)), fx = Math.min(1, Math.max(0, u - x0)), fy = Math.min(1, Math.max(0, v - y0));
+    const i00 = (y0 * SW + x0) * 4, i10 = i00 + 4, i01 = i00 + SW * 4, i11 = i01 + 4, oi = (y * w + x) * 4;
+    for (let ch = 0; ch < 3; ch++) od[oi + ch] = (sd[i00+ch] * (1-fx) + sd[i10+ch] * fx) * (1-fy) + (sd[i01+ch] * (1-fx) + sd[i11+ch] * fx) * fy;
+    od[oi + 3] = 255; }
+  og.putImageData(out, 0, 0); return o;
+}
+// shadow / uneven-light removal: divide by a blurred "paper" estimate, then crisp the ink (colour kept)
+function cleanScan(c) {
+  const w = c.width, h = c.height, g = c.getContext('2d', { willReadFrequently: true });
+  const bw = Math.max(8, Math.round(w / 12)), bh = Math.max(8, Math.round(h / 12)); const b = document.createElement('canvas'); b.width = bw; b.height = bh;
+  const bg = b.getContext('2d', { willReadFrequently: true }); bg.drawImage(c, 0, 0, bw, bh);
+  // paper estimate: brightest nearby value (ink removed), then smoothed
+  let p = bg.getImageData(0, 0, bw, bh); const mx = new Uint8ClampedArray(p.data);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) { const o = (y * bw + x) * 4; for (let ch = 0; ch < 3; ch++) { let m = 0;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const yy = Math.min(bh-1, Math.max(0, y+dy)), xx = Math.min(bw-1, Math.max(0, x+dx)); m = Math.max(m, p.data[(yy*bw+xx)*4+ch]); } mx[o+ch] = m; } }
+  p.data.set(mx); bg.putImageData(p, 0, 0);
+  const big = document.createElement('canvas'); big.width = w; big.height = h; const gg = big.getContext('2d', { willReadFrequently: true });
+  gg.filter = 'blur(' + Math.round(w / 40) + 'px)'; gg.imageSmoothingQuality = 'high'; gg.drawImage(b, 0, 0, w, h);
+  const P = gg.getImageData(0, 0, w, h).data, im = g.getImageData(0, 0, w, h), d = im.data;
+  for (let i = 0; i < d.length; i += 4) for (let ch = 0; ch < 3; ch++) {
+    let v = d[i+ch] / Math.max(40, P[i+ch]); v = v >= 0.93 ? 1 : Math.pow(Math.max(0, v / 0.93), 1.6); d[i+ch] = v * 255; }
+  // gentle saturation lift so stamps and coloured ink stay readable
+  for (let i = 0; i < d.length; i += 4) { const l = 0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2]; for (let ch = 0; ch < 3; ch++) d[i+ch] = Math.max(0, Math.min(255, l + (d[i+ch] - l) * 1.25)); }
+  g.putImageData(im, 0, 0); return c;
+}
 async function photoToPdf(file) {
   await loadScript('vendor/pdf-lib.min.js');
   const url = URL.createObjectURL(file);
   try {
     const img = new Image(); img.src = url; await img.decode();
-    let w = img.naturalWidth || 1700, h = img.naturalHeight || 2200; const k = Math.min(1, 2000 / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+    let w = img.naturalWidth || 1700, h = img.naturalHeight || 2200; const k = Math.min(1, 2400 / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
     const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
     g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
-    // find the sheet of paper: rows/columns that are mostly bright, measured on a small copy
-    const sw = 240, sh = Math.max(1, Math.round(240 * h / w)); const s = document.createElement('canvas'); s.width = sw; s.height = sh;
-    const sg = s.getContext('2d', { willReadFrequently: true }); sg.drawImage(c, 0, 0, sw, sh); const sd = sg.getImageData(0, 0, sw, sh).data;
-    const lum = new Float32Array(sw * sh); let mx = 0; for (let i = 0; i < sw * sh; i++) { lum[i] = 0.299 * sd[i*4] + 0.587 * sd[i*4+1] + 0.114 * sd[i*4+2]; if (lum[i] > mx) mx = lum[i]; }
-    const T = mx * 0.72; const rowOk = (y) => { let n = 0; for (let x = 0; x < sw; x++) if (lum[y*sw+x] > T) n++; return n / sw > 0.45; };
-    const colOk = (x) => { let n = 0; for (let y = 0; y < sh; y++) if (lum[y*sw+x] > T) n++; return n / sh > 0.45; };
-    let y0 = 0, y1 = sh - 1, x0 = 0, x1 = sw - 1; while (y0 < sh && !rowOk(y0)) y0++; while (y1 > y0 && !rowOk(y1)) y1--; while (x0 < sw && !colOk(x0)) x0++; while (x1 > x0 && !colOk(x1)) x1--;
-    let cx = 0, cy = 0, cw = w, ch = h; const area = ((x1 - x0) * (y1 - y0)) / (sw * sh);
-    if (area > 0.3 && area < 0.97) { const pad = 0.015; cx = Math.max(0, Math.round((x0 / sw - pad) * w)); cy = Math.max(0, Math.round((y0 / sh - pad) * h));
-      cw = Math.min(w - cx, Math.round(((x1 - x0) / sw + 2 * pad) * w)); ch = Math.min(h - cy, Math.round(((y1 - y0) / sh + 2 * pad) * h)); }
-    // scan look: greyscale, stretch so the paper is white and the ink is dark
-    const o = document.createElement('canvas'); o.width = cw; o.height = ch; const og = o.getContext('2d', { willReadFrequently: true }); og.drawImage(c, cx, cy, cw, ch, 0, 0, cw, ch);
-    const id = og.getImageData(0, 0, cw, ch), d = id.data, hist = new Uint32Array(256);
-    for (let i = 0; i < d.length; i += 4) { const v = (0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2]) | 0; d[i] = v; hist[v]++; }
-    const total = d.length / 4; let acc = 0, lo = 0, hi = 255; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc < total * 0.02) lo = v; if (acc < total * 0.55) hi = v; }
-    const white = Math.max(hi, lo + 40), span = white - lo;
-    for (let i = 0; i < d.length; i += 4) { let v = (d[i] - lo) / span; v = v >= 1 ? 1 : v <= 0 ? 0 : Math.pow(v, 1.25); const b = Math.round(v * 255); d[i] = d[i+1] = d[i+2] = b; }
-    og.putImageData(id, 0, 0);
-    const jpg = await new Promise(r => o.toBlob(r, 'image/jpeg', 0.82)); const bytes = new Uint8Array(await jpg.arrayBuffer());
+    const q = findPageCorners(c); const page = cleanScan(q ? warpPage(c, q) : c);
+    const jpg = await new Promise(r => page.toBlob(r, 'image/jpeg', 0.85)); const bytes = new Uint8Array(await jpg.arrayBuffer());
     const { PDFDocument } = window.PDFLib; const pdf = await PDFDocument.create(); const im = await pdf.embedJpg(bytes);
-    const land = cw > ch * 1.05; const PW = land ? 792 : 612, PH = land ? 612 : 792, m = 18; const sc = Math.min((PW - 2*m) / cw, (PH - 2*m) / ch);
-    const page = pdf.addPage([PW, PH]); page.drawImage(im, { x: (PW - cw * sc) / 2, y: (PH - ch * sc) / 2, width: cw * sc, height: ch * sc });
+    const pw = page.width, ph = page.height, land = pw > ph * 1.05; const PW = land ? 792 : 612, PH = land ? 612 : 792, m = 14; const sc = Math.min((PW - 2*m) / pw, (PH - 2*m) / ph);
+    const pg = pdf.addPage([PW, PH]); pg.drawImage(im, { x: (PW - pw * sc) / 2, y: (PH - ph * sc) / 2, width: pw * sc, height: ph * sc });
     pdf.setTitle((file.name || 'Document').replace(/\.\w+$/, '')); pdf.setProducer('DriveOS');
     return new File([await pdf.save()], (file.name || 'document').replace(/\.\w+$/, '') + '.pdf', { type: 'application/pdf' });
   } finally { URL.revokeObjectURL(url); }
@@ -1457,7 +1514,7 @@ async function convertPhotoDocs(onProgress) {
 async function photoPdfCard() {
   const n = await photoDocCount();
   return `<div class="card mb" id="p2pdf"><div class="hd"><h3>Document photos → PDF</h3></div><div class="bd">
-    <p class="small">Every new photo of a document is now saved as a clean PDF automatically — cropped to the page and cleaned up like a scan. The original photo is kept on record.</p>
+    <p class="small">Every new photo of a document is saved as a clean PDF automatically, like CamScanner: the app finds the page's edges, straightens it, removes shadows and saves a scan-quality PDF. The original photo is kept on record.</p>
     ${n ? `<div class="row"><span><b>${n}</b> document${n === 1 ? '' : 's'} on file ${n === 1 ? 'is' : 'are'} still a photo.</span><span class="sp"></span><button type="button" class="btn p" id="p2go">Convert ${n} to PDF</button></div><div class="small muted mt" id="p2st"></div>` : '<div class="small green">✓ Every document on file is a PDF.</div>'}</div></div>`;
 }
 function bindPhotoPdf(root) { const b = root.querySelector('#p2go'); if (!b) return;
