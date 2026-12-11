@@ -584,7 +584,9 @@ const outlineFor = (classId) => UNITS.filter(o => o.version_id === verOf(classId
 const unitBySeq = (seq) => UNITS.find(o => o.seq === Number(seq));
 const classCount = (classId) => Math.max(0, ...outlineFor(classId).map(o => o.class_no));
 const verClassCount = (vid) => Math.max(0, ...UNITS.filter(o => o.version_id === vid).map(o => o.class_no));
-const classChapters = (n, classId) => outlineFor(classId).filter(o => o.class_no === n).map(o => o.label).join(' & ');
+// What class #n teaches, from the curriculum, e.g. "Ch 2 — Signs, Signals, and Roadway Markings" or "Opening class"
+const classChapters = (n, classId) => outlineFor(classId).filter(o => o.class_no === n).map(o => o.label + (o.title && o.title !== o.label ? ' — ' + o.title : '')).join(' & ');
+const classShort = (n, classId) => outlineFor(classId).filter(o => o.class_no === n).map(o => o.label).join(' & ');
 // What students read before class #n, e.g. "Drive Right Ch 1, pp. 3–17 & Drive Right Ch 3, pp. 41–61" (603's Chapter Due Dates sheet)
 const readFor = (n, classId) => { const us = outlineFor(classId).filter(o => o.class_no === n);
   if (us.some(o => o.is_final)) return 'Final exam';
@@ -2471,7 +2473,10 @@ PAGES.class = async (id, tab, sub, step) => {
       const allItems = items.concat(Object.values(vItems));
       const G = {}; qg.forEach(g => G[g.item_id+':'+g.student_id] = g); const P = passPct();
       const st = (x) => tm.find(m => m.student_id === x.id)?.status;
-      ct.innerHTML = teachHead + sessCard + (!testSeqs.length ? `<div class="card"><div class="bd">There's no quiz for Class ${teachSess.class_no}. <a href="#/class/${id}/teach/${teachSess.id}/drives">Go to scheduling drives →</a></div></div>` :
+      // end-of-class reminders from the lesson notes (lines starting "End of class:"), e.g. Class 2: hand out the DMV Questions Packet
+      let eoc = []; try { must(await sb.from('unit_notes').select('body').in('unit_seq', tseqs.map(o => o.seq))).forEach(n => String(n.body || '').split('\n').forEach(l => { if (/^\s*(\d+\.\s*)?end of class:/i.test(l)) eoc.push(l.replace(/^\s*(\d+\.\s*)?end of class:\s*/i, '')); })); } catch (e) {}
+      const eocHtml = eoc.length ? `<div class="alert blue mb"><span><b>End of class:</b> ${eoc.map(esc).join(' · ')}</span></div>` : '';
+      ct.innerHTML = teachHead + sessCard + eocHtml + (!testSeqs.length ? `<div class="card"><div class="bd">There's no quiz for Class ${teachSess.class_no}. <a href="#/class/${id}/teach/${teachSess.id}/drives">Go to scheduling drives →</a></div></div>` :
         `<div class="card"><div class="hd"><h3>Quiz grades</h3><span class="sp"></span><span class="small muted">Type the <b>number wrong</b> · passing is ${P}% · saves as you go</span></div>
         <div class="bd np tw"><table class="t gb"><thead><tr><th>Student</th>${items.map(it => `<th>${esc(it.name.replace(/ (test|quiz)$/,''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}</tr></thead><tbody>
         ${students.map(x => { const a = st(x) === 'absent';
