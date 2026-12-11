@@ -1476,6 +1476,44 @@ function cleanScan(c) {
   for (let i = 0; i < d.length; i += 4) { const l = 0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2]; for (let ch = 0; ch < 3; ch++) d[i+ch] = Math.max(0, Math.min(255, l + (d[i+ch] - l) * 1.25)); }
   g.putImageData(im, 0, 0); return c;
 }
+// remove things that aren't part of the document: fingers/thumbs holding the page and bits of table or background
+// at the edges. Skin-coloured or dark solid areas that touch the edge of the page are painted white; thin lines and
+// text are left alone (they disappear in the "opening" step), and coloured content in the middle of the page is kept.
+function removeIntruders(raw, page) {
+  const W = raw.width, H = raw.height, sw = 400, sh = Math.max(2, Math.round(400 * H / W)), N = sw * sh;
+  const s = document.createElement('canvas'); s.width = sw; s.height = sh; const sg = s.getContext('2d', { willReadFrequently: true }); sg.drawImage(raw, 0, 0, sw, sh);
+  const d = sg.getImageData(0, 0, sw, sh).data, lum = new Uint8Array(N), hist = new Uint32Array(256);
+  for (let i = 0; i < N; i++) { lum[i] = (0.299 * d[i*4] + 0.587 * d[i*4+1] + 0.114 * d[i*4+2]) | 0; hist[lum[i]]++; }
+  let acc = 0, paper = 230; for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > N * 0.25) { paper = v; break; } }
+  let m = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { const r = d[i*4], g = d[i*4+1], b = d[i*4+2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const skin = r > 70 && g > 30 && b > 15 && r > g && r > b && mx - mn > 32 && r - g > 12;
+    const dark = lum[i] < paper * 0.66; m[i] = skin || dark ? 1 : 0; }
+  // fast square erode/dilate (separable: rows then columns)
+  const pass = (src, r, isMin, horiz) => { const out = new Uint8Array(N);
+    for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { let v = isMin ? 1 : 0;
+      for (let t = -r; t <= r; t++) { const xx = horiz ? x + t : x, yy = horiz ? y : y + t; const inb = xx >= 0 && xx < sw && yy >= 0 && yy < sh;
+        const b = inb ? src[yy*sw+xx] : (isMin ? 0 : 0); if (isMin && !b) { v = 0; break; } if (!isMin && b) { v = 1; break; } }
+      out[y*sw+x] = v; } return out; };
+  const morph = (src, r, mode) => pass(pass(src, r, mode === 'erode', true), r, mode === 'erode', false);
+  const m0 = m;
+  m = morph(m, 3, 'erode');                    // text and thin lines vanish
+  m = morph(m, 3, 'dilate');                   // solid blobs return
+  const lab = new Int32Array(N).fill(-1), stack = [], keep = new Uint8Array(N); let id = 0;
+  for (let st = 0; st < N; st++) { if (!m[st] || lab[st] !== -1) continue; const px = []; let edge = false; stack.push(st); lab[st] = id;
+    while (stack.length) { const p = stack.pop(); px.push(p); const x = p % sw, y = (p / sw) | 0; if (x < 3 || y < 3 || x > sw - 4 || y > sh - 4) edge = true;
+      for (const q of [p-1, p+1, p-sw, p+sw]) { if (q < 0 || q >= N) continue; const qx = q % sw; if (Math.abs(qx - x) > 1) continue; if (m[q] && lab[q] === -1) { lab[q] = id; stack.push(q); } } }
+    if (edge && px.length > N * 0.004) for (const p of px) keep[p] = 1; id++; }
+  // thin strips of table/background right at the page edge (too thin to survive the erode step)
+  const band = Math.round(sw * 0.02); for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) { if (x < band || y < band || x >= sw - band || y >= sh - band) { const i = y*sw+x; if (m0[i]) keep[i] = 1; } }
+  const k2 = morph(keep, 3, 'dilate');         // small safety margin around what we remove
+  let any = false; for (let i = 0; i < N; i++) if (k2[i]) { any = true; break; } if (!any) return page;
+  const mk = document.createElement('canvas'); mk.width = sw; mk.height = sh; const mg = mk.getContext('2d'); const md = mg.createImageData(sw, sh);
+  for (let i = 0; i < N; i++) { md.data[i*4] = md.data[i*4+1] = md.data[i*4+2] = 255; md.data[i*4+3] = k2[i] ? 255 : 0; }
+  mg.putImageData(md, 0, 0);
+  const pg = page.getContext('2d'); pg.imageSmoothingEnabled = true; pg.filter = 'blur(2px)'; pg.drawImage(mk, 0, 0, page.width, page.height); pg.filter = 'none';
+  return page;
+}
 async function photoToPdf(file) {
   await loadScript('vendor/pdf-lib.min.js');
   const url = URL.createObjectURL(file);
@@ -1484,7 +1522,9 @@ async function photoToPdf(file) {
     let w = img.naturalWidth || 1700, h = img.naturalHeight || 2200; const k = Math.min(1, 2400 / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
     const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
     g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
-    const q = findPageCorners(c); const page = cleanScan(q ? warpPage(c, q) : c);
+    const q = findPageCorners(c); const flat = q ? warpPage(c, q) : c;
+    const raw = document.createElement('canvas'); raw.width = flat.width; raw.height = flat.height; raw.getContext('2d').drawImage(flat, 0, 0);
+    const page = removeIntruders(raw, cleanScan(flat));
     const jpg = await new Promise(r => page.toBlob(r, 'image/jpeg', 0.85)); const bytes = new Uint8Array(await jpg.arrayBuffer());
     const { PDFDocument } = window.PDFLib; const pdf = await PDFDocument.create(); const im = await pdf.embedJpg(bytes);
     const pw = page.width, ph = page.height, land = pw > ph * 1.05; const PW = land ? 792 : 612, PH = land ? 612 : 792, m = 14; const sc = Math.min((PW - 2*m) / pw, (PH - 2*m) / ph);
@@ -1514,7 +1554,7 @@ async function convertPhotoDocs(onProgress) {
 async function photoPdfCard() {
   const n = await photoDocCount();
   return `<div class="card mb" id="p2pdf"><div class="hd"><h3>Document photos → PDF</h3></div><div class="bd">
-    <p class="small">Every new photo of a document is saved as a clean PDF automatically, like CamScanner: the app finds the page's edges, straightens it, removes shadows and saves a scan-quality PDF. The original photo is kept on record.</p>
+    <p class="small">Every new photo of a document is saved as a clean PDF automatically, like CamScanner: the app finds the page's edges, straightens it, removes fingers, shadows and background, and saves a scan-quality PDF. The original photo is kept on record.</p>
     ${n ? `<div class="row"><span><b>${n}</b> document${n === 1 ? '' : 's'} on file ${n === 1 ? 'is' : 'are'} still a photo.</span><span class="sp"></span><button type="button" class="btn p" id="p2go">Convert ${n} to PDF</button></div><div class="small muted mt" id="p2st"></div>` : '<div class="small green">✓ Every document on file is a PDF.</div>'}</div></div>`;
 }
 function bindPhotoPdf(root) { const b = root.querySelector('#p2go'); if (!b) return;
