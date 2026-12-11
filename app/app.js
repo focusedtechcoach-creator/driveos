@@ -966,7 +966,7 @@ async function todayMain() {
     const myToday = sessions.filter(s => s.date === today && iTeach(s));
     const nextCls = sessions.find(s => s.date > today && iTeach(s));
     const toLog = needLog.filter(l => !lessons.some(x => x.id === l.id));
-    const classCard = (s) => { const dayOne = !s.classes?.onboarded_at;
+    const classCard = (s) => { const dayOne = !s.classes?.onboarded_at && Number(s.class_no || 1) <= 1;
       return `<a class="card hero mb" href="#/class/${s.class_id}/${dayOne ? 'dayone' : 'teach/' + s.id}"><div class="cno big">${s.class_no||'?'}</div>
         <div class="inf"><div class="b">${dayOne ? 'Day one' : 'Class ' + (s.class_no||'?')} · ${fmtTime(s.start_time)}</div><div class="small muted">${esc(s.classes?.locations?.name||'')} · ${esc(dayOne ? 'Onboard your students' : classChapters(s.class_no, s.class_id))}</div></div>
         <span class="btn p">${dayOne ? 'Start onboarding' : 'Start class'}</span></a>`; };
@@ -974,7 +974,7 @@ async function todayMain() {
       ${openReq.count ? `<a class="pill-link mb" href="#/messages/requests">${ic('inbox')}<span>${openReq.count} drive request${openReq.count > 1 ? 's' : ''} waiting</span><span class="sp"></span>›</a>` : ''}
       ${toLog.length ? `<div class="card mb"><div class="hd"><h3>To log</h3><span class="badge amber">${toLog.length}</span></div><div class="bd np tw">${driveTable(toLog.slice(0, 5))}</div></div>` : ''}
       <div class="card mb"><div class="hd"><h3>My drives today</h3></div><div class="bd np tw">${driveTable(lessons, [], { dayLabel:false, empty:'No drives today.' })}</div></div>
-      ${nextCls ? `<a class="pill-link" href="#/class/${nextCls.class_id}/${nextCls.classes?.onboarded_at ? 'teach/' + nextCls.id : 'dayone'}">${ic('book')}<span>Next class: ${fmtDs(nextCls.date)} · ${nextCls.classes?.onboarded_at ? 'Class ' + (nextCls.class_no||'?') : 'Day one'} · ${esc(nextCls.classes?.code||'')}</span><span class="sp"></span>›</a>` : ''}`;
+      ${nextCls ? `<a class="pill-link" href="#/class/${nextCls.class_id}/${nextCls.classes?.onboarded_at || Number(nextCls.class_no || 1) > 1 ? 'teach/' + nextCls.id : 'dayone'}">${ic('book')}<span>Next class: ${fmtDs(nextCls.date)} · ${nextCls.classes?.onboarded_at || Number(nextCls.class_no || 1) > 1 ? 'Class ' + (nextCls.class_no||'?') : 'Day one'} · ${esc(nextCls.classes?.code||'')}</span><span class="sp"></span>›</a>` : ''}`;
     bindDrives(pg, lessons.concat(toLog)); return;
   }
   pg.innerHTML = `${licenseHtml(alerts)}
@@ -2285,17 +2285,24 @@ PAGES.class = async (id, tab, sub, step) => {
   const canTeach = isAdmin() || c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id);
   await loadOutline();
   const onTeam = c.instructor_id === S.profile.id || (c.instructor_ids||[]).includes(S.profile.id);
-  const pg = shell(`Class ${c.code}`, (teacherView() && !onTeam && c.status !== 'completed' ? `<button class="btn" id="jcl">${ic('plus')}Join class</button> ` : '') + (isStaff() ? `<button class="btn p" id="obs">${ic('plus')}<span class="hide-m">Onboard student</span></button>` : '') + (isMgr() ? ` <button class="btn" id="ec">Edit class</button>` : ''));
+  // Day one is over once the first class night has passed: the Day one tab is gone for good and only an Admin can add a student
+  const today0 = localDate();
+  const firstDate = must(await sb.from('class_sessions').select('date').eq('class_id', id).order('date').limit(1))[0]?.date || c.start_date;
+  const dayOneOver = c.status === 'completed' || (!!firstDate && firstDate < today0);
+  const canAdd = dayOneOver ? isAdminRole() : isStaff();
+  if (dayOneOver && tab === 'dayone') tab = 'roster';
+  S._classStarted = Object.assign(S._classStarted || {}, { [id]: dayOneOver });
+  const pg = shell(`Class ${c.code}`, (teacherView() && !onTeam && c.status !== 'completed' ? `<button class="btn" id="jcl">${ic('plus')}Join class</button> ` : '') + (canAdd ? `<button class="btn p" id="obs">${ic('plus')}<span class="hide-m">${dayOneOver ? 'Add student' : 'Onboard student'}</span></button>` : '') + (isMgr() ? ` <button class="btn" id="ec">Edit class</button>` : ''));
   if (isMgr()) document.getElementById('ec').onclick = () => classForm(c);
   const jcl = document.getElementById('jcl'); if (jcl) jcl.onclick = async () => { try { must(await sb.rpc('join_class', { p_class: id })); toast(`You're on the teaching team for ${c.code}`); route(); } catch (e) { toast(friendly(e), true); } };
-  if (isStaff()) document.getElementById('obs').onclick = () => studentForm({ class_id: id, kind:'driver_ed' }, { onboard: true });
+  if (canAdd) document.getElementById('obs').onclick = () => studentForm({ class_id: id, kind:'driver_ed' }, { onboard: true });
   const [students, sessions, prog] = await Promise.all([
     sb.from('students').select('*').eq('class_id', id).order('last_name').then(must),
     sb.from('class_sessions').select('*').eq('class_id', id).order('date').order('start_time').then(must),
     progressMap() ]);
-  const today0 = localDate(), todaySess = sessions.find(x => x.date === today0);
+  const todaySess = sessions.find(x => x.date === today0);
   if (!tabAsked && canTeach && c.onboarded_at && todaySess) tab = 'teach';
-  const tabs = [['dayone','Day one'],['teach','Teach'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Syllabus'],['drives','Drives'],['overview','State forms']];
+  const tabs = (dayOneOver ? [] : [['dayone','Day one']]).concat([['teach','Teach'],['roster','Roster'],['attendance','Attendance'],['gradebook','Gradebook'],['sessions','Syllabus'],['drives','Drives'],['overview','State forms']]);
   const totalSessMin = sessions.reduce((a,s)=>a+sessMin(s),0);
   pg.innerHTML = `<div class="row mb small"><span class="badge blue">${esc(c.status)}</span><span>${esc(c.locations?.name||'')}</span>·<span>${esc([c.instructor_id].concat((c.instructor_ids||[]).filter(x=>x!==c.instructor_id)).map(staffName).join(', '))}</span>·<span>${fmtD(c.start_date)} – ${fmtD(c.end_date)}</span>·<span>${students.length}/${c.capacity} students</span>·<span>${hrs(totalSessMin)} scheduled</span></div>
     <div class="tabs">${tabs.map(([k,l]) => `<a href="#/class/${id}/${k}" class="${tab===k?'on':''}">${l}</a>`).join('')}</div><div id="ct"></div>`;
@@ -2418,7 +2425,7 @@ PAGES.class = async (id, tab, sub, step) => {
     const quizDone = attDone && (!testSeqs.length || (here.length > 0 && titems.length >= testSeqs.length && titems.every(it => here.every(sid => qg.some(g => g.item_id === it.id && g.student_id === sid && g.wrong != null)))));
     teachStep = ['attendance','lesson','quiz','drives'].includes(step) ? step : !attDone ? 'attendance' : !quizDone ? 'lesson' : 'drives';
     const STEPS = [['attendance','Attendance', attDone], ['lesson','Teach lesson', quizDone], ['quiz', testSeqs.length ? 'Quiz grades' : 'No quiz', quizDone], ['drives','Drives', false]];
-    teachHead = (!c.onboarded_at ? `<a class="pill-link mb warn" href="#/class/${id}/dayone">${ic('users')}<span><b>Day one:</b> onboard your students first</span><span class="sp"></span><span class="btn sm p">Start onboarding</span></a>` : '') + `<div class="steps mb">${STEPS.map(([k,l,d],i) => `<a href="#/class/${id}/teach/${teachSess.id}/${k}" class="${k===teachStep?'on':''} ${d?'done':''}"><b>${d?'✓':i+1}</b><span>${l}</span></a>`).join('')}</div>`;
+    teachHead = (!c.onboarded_at && !dayOneOver ? `<a class="pill-link mb warn" href="#/class/${id}/dayone">${ic('users')}<span><b>Day one:</b> onboard your students first</span><span class="sp"></span><span class="btn sm p">Start onboarding</span></a>` : '') + `<div class="steps mb">${STEPS.map(([k,l,d],i) => `<a href="#/class/${id}/teach/${teachSess.id}/${k}" class="${k===teachStep?'on':''} ${d?'done':''}"><b>${d?'✓':i+1}</b><span>${l}</span></a>`).join('')}</div>`;
     const sessCard = `<div class="card mb"><div class="bd"><div class="row"><select class="i" id="tss" style="max-width:420px">${sessions.map(x=>`<option value="${x.id}" ${x.id===teachSess.id?'selected':''}>Class ${x.class_no||'?'} · ${fmtDs(x.date)}${x.date===today0?' (tonight)':''} · ${esc(classChapters(x.class_no, id))}</option>`).join('')}</select></div>
         <div class="tonight mt"><div class="cno big">${teachSess.class_no||'?'}</div><div><div class="b" style="font-size:1.2em">${esc(classChapters(teachSess.class_no, id) || 'No chapters set')}</div><div class="small muted">${fmtD(teachSess.date)} · ${fmtTime(teachSess.start_time)}–${fmtTime(teachSess.end_time)} · ${esc(c.locations?.name||'')}</div>${(() => { const nx = sessions.find(x => x.date > teachSess.date && x.class_no); return nx ? `<div class="small mt">📖 <b>Assign for next class</b> (Class ${nx.class_no}, ${fmtDs(nx.date)}): ${esc(readFor(nx.class_no, id))}</div>` : ''; })()}</div></div></div></div>`;
     const wireSess = () => { const t = ct.querySelector('#tss'); if (t) t.onchange = (e) => location.hash = `#/class/${id}/teach/${e.target.value}`; };
@@ -2677,7 +2684,7 @@ const ageOn = (dob, on = localDate()) => { if (!dob) return null; const b = new 
 const autoPayer = (kind, dob) => (kind === 'private' || (ageOn(dob) ?? 0) >= Number(S.settings.adult_age || 18)) ? 'student' : 'parent';
 function studentForm(s = {}, opts = {}) {
   const onboard = !!opts.onboard;
-  modal({ title: s.id ? 'Edit student' : onboard ? 'Day one — add student' : 'New student', wide:true, submit: (onboard || !s.id) ? 'Save & scan documents' : 'Save', body: `
+  modal({ title: s.id ? 'Edit student' : onboard ? (s.class_id && (S._classStarted||{})[s.class_id] ? 'Add student (Admin)' : 'Day one — add student') : 'New student', wide:true, submit: (onboard || !s.id) ? 'Save & scan documents' : 'Save', body: `
     ${onboard ? '<div class="note"><div><b>Day-one check-in.</b> Fill in the student, confirm who pays, then take photos of their documents. The student and the payer each get a text with a link to set up their login.</div></div>' : ''}
     ${sel('kind','Type', [['driver_ed','Driver education student'],['private','Private drives only']], s.kind||'driver_ed')}
     <div class="fr3">${inp('first_name','First name', s.first_name||'', 'text','required')}${inp('middle_name','Middle name', s.middle_name||'')}${inp('last_name','Last name', s.last_name||'', 'text','required')}</div>
@@ -2710,7 +2717,7 @@ function studentForm(s = {}, opts = {}) {
         const c = must(await sb.from('classes').select('start_date,end_date').eq('id', row.class_id).single());
         if (row.dob && c.start_date) { const dob = new Date(row.dob+'T12:00:00'); const m15 = new Date(dob); m15.setMonth(m15.getMonth()+189); const y16 = new Date(dob); y16.setFullYear(y16.getFullYear()+16);
           if (m15 > new Date(c.start_date+'T12:00:00') && y16 > new Date((c.end_date||c.start_date)+'T12:00:00') && !confirm('NH rule (Saf-C 3110.01): student must be 15 yrs 9 mos by the first class or turn 16 by the last class. Save anyway?')) return false; }
-        if (!s.id && !onboard && c.start_date && c.start_date < localDate() && !isAdmin()) throw new Error('This class has already started — NH does not allow enrollment after the course starts (Saf-C 3110.09). Admin can override.');
+        if (!s.id && c.start_date && c.start_date < localDate() && !isAdminRole()) throw new Error('This class has already started — NH does not allow enrollment after the course starts (Saf-C 3110.09). Only an Admin can add a student now.');
       }
       if (s.id) { must(await sb.from('students').update(row).eq('id', s.id)); toast('Student saved'); route(); return; }
       const r = must(await sb.from('students').insert(row).select().single());
