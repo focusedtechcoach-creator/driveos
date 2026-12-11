@@ -1894,7 +1894,7 @@ async function stateRecords(dc, classes) {
     fetchAll(() => sb.from('students').select('id,first_name,last_name,dob,city,kind,status,class_id,birth_cert,policy_signed_at,prior_btw_min,prior_obs_min,locked_at,completed_at,created_at').eq('kind','driver_ed').order('last_name')),
     fetchAll(() => sb.from('student_documents').select('student_id,doc_key')), progressMap(),
     fetchAll(() => sb.from('green_cards').select('student_id,cert_no,status').eq('status','issued')),
-    fetchAll(() => sb.from('grade_items').select('id,class_id,outline_seq')),
+    fetchAll(() => sb.from('grade_items').select('id,class_id,outline_seq').is('archived_at', null)),
     fetchAll(() => sb.from('grades').select('item_id,student_id,wrong,points')) ]);
   const ctx = { cls: Object.fromEntries(classes.map(c => [c.id, c])), prog, docs:{}, green:{}, items:{}, graded:{}, finalSeqs: UNITS.filter(u => u.is_final).map(u => u.seq) };
   docs.forEach(d => (ctx.docs[d.student_id] = ctx.docs[d.student_id] || new Set()).add(d.doc_key));
@@ -2418,7 +2418,7 @@ PAGES.class = async (id, tab, sub, step) => {
     const tseqs = outlineFor(id).filter(o => o.class_no === teachSess.class_no), testSeqs = tseqs.filter(o => o.has_test).map(o => o.seq);
     const [tm, titems] = await Promise.all([
       tseqs.length ? sb.from('chapter_marks').select('student_id,status').eq('session_id', teachSess.id).eq('outline_seq', tseqs[0].seq).then(must) : [],
-      testSeqs.length ? sb.from('grade_items').select('*').eq('class_id', id).in('outline_seq', testSeqs).order('sort').then(must) : [] ]);
+      testSeqs.length ? sb.from('grade_items').select('*').eq('class_id', id).is('archived_at', null).in('outline_seq', testSeqs).order('sort').then(must) : [] ]);
     const qg = titems.length ? must(await sb.from('grades').select('item_id,student_id,wrong').in('item_id', titems.map(i => i.id))) : [];
     const here = tm.filter(m => m.status === 'present').map(m => m.student_id);
     const attDone = students.length > 0 && students.every(x => tm.some(m => m.student_id === x.id));
@@ -2450,7 +2450,7 @@ PAGES.class = async (id, tab, sub, step) => {
     if (teachStep === 'quiz') {
       let items = titems;
       const missing = tseqs.filter(o => testSeqs.includes(o.seq) && !items.some(i => i.outline_seq === o.seq));
-      if (missing.length && canTeach) { try { items = items.concat(must(await sb.from('grade_items').insert(missing.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }))).select())).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); } }
+      if (missing.length && canTeach) { try { items = items.concat(must(await sb.from('grade_items').insert(missing.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : 'Class ' + o.class_no + ' quiz', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 25, sort: o.sort, outline_seq: o.seq }))).select())).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); } }
       // make-up students tonight (booked on the School calendar or added on Attendance): graded into their own class's gradebook
       const vb = must(await sb.from('makeup_bookings').select('student_id, students(id,first_name,last_name,class_id,classes(curriculum_version_id))').eq('session_id', teachSess.id).eq('status','booked'));
       const vm = must(await sb.from('chapter_marks').select('student_id,status, students(id,first_name,last_name,class_id,classes(curriculum_version_id))').eq('session_id', teachSess.id));
@@ -2458,12 +2458,12 @@ PAGES.class = async (id, tab, sub, step) => {
       const vAbsent = new Set(vm.filter(r => r.status === 'absent').map(r => r.student_id));
       const visitors = [...vis.values()], vItems = {};
       if (visitors.length && items.length) {
-        const gi = must(await sb.from('grade_items').select('*').in('class_id', [...new Set(visitors.map(v => v.class_id))]));
+        const gi = must(await sb.from('grade_items').select('*').is('archived_at', null).in('class_id', [...new Set(visitors.map(v => v.class_id))]));
         for (const v of visitors) {
           const theirs = unitsForStudentClass(v, teachSess.class_no).filter(o => o.has_test);
           for (let k = 0; k < items.length; k++) { const it = items[k]; const o = theirs.find(u => u.seq === it.outline_seq) || theirs[k]; if (!o) continue;
             let mine = gi.find(g => g.class_id === v.class_id && g.outline_seq === o.seq);
-            if (!mine && canTeach) { try { mine = must(await sb.from('grade_items').insert({ class_id:v.class_id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }).select().single()); gi.push(mine); } catch (e) { toast(friendly(e), true); } }
+            if (!mine && canTeach) { try { mine = must(await sb.from('grade_items').insert({ class_id:v.class_id, name: o.is_final ? 'Final exam' : 'Class ' + o.class_no + ' quiz', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 25, sort: o.sort, outline_seq: o.seq }).select().single()); gi.push(mine); } catch (e) { toast(friendly(e), true); } }
             if (mine) vItems[v.id + ':' + it.id] = mine; } }
         const vIds = [...new Set(Object.values(vItems).map(x => x.id))];
         if (vIds.length) qg.push(...must(await sb.from('grades').select('item_id,student_id,wrong').in('item_id', vIds).in('student_id', visitors.map(v => v.id))));
@@ -2473,7 +2473,7 @@ PAGES.class = async (id, tab, sub, step) => {
       const st = (x) => tm.find(m => m.student_id === x.id)?.status;
       ct.innerHTML = teachHead + sessCard + (!testSeqs.length ? `<div class="card"><div class="bd">There's no quiz for Class ${teachSess.class_no}. <a href="#/class/${id}/teach/${teachSess.id}/drives">Go to scheduling drives →</a></div></div>` :
         `<div class="card"><div class="hd"><h3>Quiz grades</h3><span class="sp"></span><span class="small muted">Type the <b>number wrong</b> · passing is ${P}% · saves as you go</span></div>
-        <div class="bd np tw"><table class="t gb"><thead><tr><th>Student</th>${items.map(it => `<th>${esc(it.name.replace(' test',''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}</tr></thead><tbody>
+        <div class="bd np tw"><table class="t gb"><thead><tr><th>Student</th>${items.map(it => `<th>${esc(it.name.replace(/ (test|quiz)$/,''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}</tr></thead><tbody>
         ${students.map(x => { const a = st(x) === 'absent';
           return `<tr><td class="b">${esc(sname(x))} ${sixTag(x)}${a ? ' <span class="badge red">Absent</span>' : ''}</td>${items.map(it => { const g = G[it.id+':'+x.id]; const w = g?.wrong ?? '';
             const pc = g && g.wrong != null ? Math.round((it.max_points - g.wrong) / it.max_points * 1000) / 10 : null;
@@ -2634,11 +2634,11 @@ PAGES.class = async (id, tab, sub, step) => {
   }
 
   if (tab === 'gradebook') {
-    let items = must(await sb.from('grade_items').select('*').eq('class_id', id).order('sort').order('created_at'));
+    let items = must(await sb.from('grade_items').select('*').eq('class_id', id).is('archived_at', null).order('sort').order('created_at'));
     const tests = outlineFor(id).filter(o => o.has_test);
     const missingItems = tests.filter(o => !items.some(i => i.outline_seq === o.seq));
     if (missingItems.length && canTeach) {
-      try { const ins = must(await sb.from('grade_items').insert(missingItems.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : o.label + ' test', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 10, sort: o.sort, outline_seq: o.seq }))).select());
+      try { const ins = must(await sb.from('grade_items').insert(missingItems.map(o => ({ class_id:id, name: o.is_final ? 'Final exam' : 'Class ' + o.class_no + ' quiz', kind: o.is_final ? 'final' : 'test', max_points: o.questions || 25, sort: o.sort, outline_seq: o.seq }))).select());
         items = items.concat(ins).sort((a,b) => (a.sort??0)-(b.sort??0)); } catch (e) { toast(friendly(e), true); }
     }
     const grades = items.length ? must(await sb.from('grades').select('*').in('item_id', items.map(i=>i.id))) : [];
@@ -2649,7 +2649,7 @@ PAGES.class = async (id, tab, sub, step) => {
     const badge = (v) => `<span class="badge ${v==null?'':v>=P?'green':'red'}">${v==null?'—':v+'%'}</span>`;
     ct.innerHTML = `<div class="alert blue small">Type the <b>number wrong</b> — the app works out the score. Passing is <b>${P}%</b> on every quiz and exam. Tests are taken in class (Saf-C 3110.04(i)).</div>
       <div class="card"><div class="hd"><h3>Gradebook</h3><span class="sp"></span>${canTeach?`<button class="btn sm" id="agi">${ic('plus')}Extra quiz</button>`:''}</div>
-      <div class="bd np tw">${items.length ? `<table class="t gb"><thead><tr><th>Student</th>${items.map(it=>`<th>${esc(it.name.replace(' test',''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}<th>Chapter avg</th><th>Final</th></tr></thead><tbody>${students.map(st => `<tr><td class="b">${esc(sname(st))}</td>${items.map(it => { const g = G[it.id+':'+st.id]; const w = g ? (g.wrong ?? (g.points!=null ? it.max_points - g.points : '')) : ''; const pc = pctOf(it, g);
+      <div class="bd np tw">${items.length ? `<table class="t gb"><thead><tr><th>Student</th>${items.map(it=>`<th>${esc(it.name.replace(/ (test|quiz)$/,''))}<div class="muted" style="text-transform:none">${it.max_points} Q</div></th>`).join('')}<th>Chapter avg</th><th>Final</th></tr></thead><tbody>${students.map(st => `<tr><td class="b">${esc(sname(st))}</td>${items.map(it => { const g = G[it.id+':'+st.id]; const w = g ? (g.wrong ?? (g.points!=null ? it.max_points - g.points : '')) : ''; const pc = pctOf(it, g);
           return `<td><input ${canTeach?'':'disabled'} data-it="${it.id}" data-s="${st.id}" value="${w}" inputmode="numeric" placeholder="# wrong" class="${pc==null?'':pc>=P?'pass':'fail'}"><div class="pc" data-pc="${it.id}:${st.id}">${pc==null?'':pc+'%'}</div></td>`; }).join('')}<td data-avg="${st.id}">${badge(avg(st.id))}</td><td data-fin="${st.id}">${badge(avg(st.id,'final'))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Gradebook will build itself from the outline.</div>'}</div></div>`;
     if (canTeach) {
       ct.querySelector('#agi').onclick = () => modal({ title:'Add a quiz', body:`${inp('name','Name','', 'text','required placeholder="Pop quiz — signs"')}${inp('max_points','Number of questions', 10, 'number','min="1"')}`,
@@ -2884,7 +2884,7 @@ PAGES.student = async (id, tab='overview') => {
   if (tab === 'complete') {
     const certs = must(await sb.from('cert_log').select('*').eq('student_id', id).order('issued_at'));
     let fin = null, chAvg = null;
-    if (s.class_id) { const gi = must(await sb.from('grade_items').select('id,kind,max_points').eq('class_id', s.class_id));
+    if (s.class_id) { const gi = must(await sb.from('grade_items').select('id,kind,max_points').eq('class_id', s.class_id).is('archived_at', null));
       const gr = gi.length ? must(await sb.from('grades').select('item_id,points').eq('student_id', id).in('item_id', gi.map(g=>g.id))) : [];
       const sum = (kind) => { let p=0,m=0; gi.filter(g => kind==='final' ? g.kind==='final' : g.kind!=='final').forEach(g => { const x = gr.find(r => r.item_id===g.id); if (x && x.points!=null) { p+=Number(x.points); m+=Number(g.max_points); } }); return m ? Math.round(p/m*1000)/10 : null; };
       fin = sum('final'); chAvg = sum('ch'); }
